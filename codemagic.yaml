@@ -9,8 +9,10 @@ workflows:
       android_signing:
         - Ridons_Release
       ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.ridons.mobile
+        provisioning_profiles:
+          - Ridons_AppStore_Push_AppleSignIn
+        certificates:
+          - Ridons_App_certificate
       groups:
         - google_play_credentials
       vars:
@@ -114,8 +116,10 @@ workflows:
       app_store_connect: Aivize Labs Ltd
     environment:
       ios_signing:
-        distribution_type: app_store
-        bundle_identifier: com.ridons.mobile
+        provisioning_profiles:
+          - Ridons_AppStore_Push_AppleSignIn
+        certificates:
+          - Ridons_App_certificate
       vars:
         APP_STORE_APPLE_ID: "6836368405"
         BUNDLE_ID: com.ridons.mobile
