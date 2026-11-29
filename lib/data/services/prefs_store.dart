@@ -137,6 +137,12 @@ class PrefsStore {
     await prefs.setStringList(_emergency, contacts);
   }
 
+  Future<void> clearPrivateAccountData() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_emergency);
+    await prefs.remove(_role);
+  }
+
   Future<ThemeMode> readThemeMode() async {
     final prefs = await SharedPreferences.getInstance();
     return switch (prefs.getString(_themeMode)) {

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../../../data/config/api_config.dart';
 import '../../../../data/repositories/auth_repository.dart';
 import '../../../../data/services/google_sign_in_service.dart';
+import '../../../../data/services/apple_sign_in_service.dart';
 import '../../../../domain/models/app_role.dart';
 import '../../../../domain/models/phone_country.dart';
 import '../../../../domain/models/session_user.dart';
@@ -14,11 +15,14 @@ class AuthViewModel extends ChangeNotifier {
   AuthViewModel({
     required AuthRepository authRepository,
     required GoogleSignInService googleSignIn,
+    required AppleSignInService appleSignIn,
   }) : _auth = authRepository,
-       _googleSignIn = googleSignIn;
+       _googleSignIn = googleSignIn,
+       _appleSignIn = appleSignIn;
 
   final AuthRepository _auth;
   final GoogleSignInService _googleSignIn;
+  final AppleSignInService _appleSignIn;
 
   PhoneCountry selectedCountry = PhoneCountry.rwanda;
   bool _userPickedCountry = false;
@@ -29,10 +33,12 @@ class AuthViewModel extends ChangeNotifier {
   bool verifying = false;
   bool savingProfile = false;
   bool googleSigningIn = false;
+  bool appleSigningIn = false;
   bool phoneTaken = false;
   bool userNotFound = false;
   String? errorMessage;
   String? googlePhoneLinkToken;
+  String? applePhoneLinkToken;
   int resendInSec = 0;
   bool signupTermsAccepted = false;
   bool signupPrivacyAccepted = false;
@@ -96,6 +102,51 @@ class AuthViewModel extends ChangeNotifier {
       return null;
     } finally {
       googleSigningIn = false;
+      notifyListeners();
+    }
+  }
+
+  Future<AuthSession?> signInWithApple({required AppRole role}) async {
+    if (appleSigningIn) return null;
+    errorMessage = null;
+    applePhoneLinkToken = null;
+    appleSigningIn = true;
+    notifyListeners();
+    try {
+      final credential = await _appleSignIn.signIn();
+      if (credential == null) return null;
+      final result = await _auth.appleLogin(
+        idToken: credential.identityToken,
+        authorizationCode: credential.authorizationCode,
+        nonce: credential.nonce,
+        firstName: credential.firstName,
+        lastName: credential.lastName,
+        role: role,
+        termsAccepted: true,
+        privacyAccepted: true,
+        policyVersion: signupPolicyVersion,
+      );
+      if (result.requiresPhone) {
+        applePhoneLinkToken = result.pendingToken;
+        pendingPhone = '';
+        _clearSignupConsent();
+        return null;
+      }
+      final session = result.session;
+      if (session == null) {
+        errorMessage = 'apple_signin_failed';
+        return null;
+      }
+      _clearSignupConsent();
+      return session;
+    } on AuthException catch (e) {
+      errorMessage = e.message;
+      return null;
+    } catch (_) {
+      errorMessage = 'apple_signin_failed';
+      return null;
+    } finally {
+      appleSigningIn = false;
       notifyListeners();
     }
   }
@@ -179,6 +230,7 @@ class AuthViewModel extends ChangeNotifier {
         privacyAccepted: signupPrivacyAccepted,
         policyVersion: signupPolicyVersion,
         googleLinkToken: googlePhoneLinkToken,
+        appleLinkToken: applePhoneLinkToken,
       );
       _startResendTimer();
       return true;
@@ -219,9 +271,11 @@ class AuthViewModel extends ChangeNotifier {
         privacyAccepted: signupPrivacyAccepted,
         policyVersion: signupPolicyVersion,
         googleLinkToken: googlePhoneLinkToken,
+        appleLinkToken: applePhoneLinkToken,
       );
       _clearSignupConsent();
       googlePhoneLinkToken = null;
+      applePhoneLinkToken = null;
       return session;
     } on AuthException catch (e) {
       errorMessage = e.message;

@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ridons/app.dart';
 import 'package:ridons/data/repositories/auth_repository.dart';
 import 'package:ridons/domain/models/app_role.dart';
+import 'package:ridons/domain/models/apple_auth_result.dart';
 import 'package:ridons/domain/models/google_auth_result.dart';
 import 'package:ridons/domain/models/session_user.dart';
 import 'package:ridons/ui/core/providers/session_providers.dart';
@@ -78,6 +79,19 @@ class FakeAuthRepository implements AuthRepository {
   AuthException? verifyError;
 
   @override
+  Future<AppleAuthResult> appleLogin({
+    required String idToken,
+    required String authorizationCode,
+    required String nonce,
+    required AppRole role,
+    String? firstName,
+    String? lastName,
+    required bool termsAccepted,
+    required bool privacyAccepted,
+    required String policyVersion,
+  }) async => const AppleAuthResult();
+
+  @override
   Future<GoogleAuthResult> googleLogin({
     required String idToken,
     required AppRole role,
@@ -96,6 +110,7 @@ class FakeAuthRepository implements AuthRepository {
     String? policyVersion,
     String consentSource = 'mobile',
     String? googleLinkToken,
+    String? appleLinkToken,
   }) async {
     lastPhone = phone;
     return false;
@@ -112,6 +127,7 @@ class FakeAuthRepository implements AuthRepository {
     String? policyVersion,
     String consentSource = 'mobile',
     String? googleLinkToken,
+    String? appleLinkToken,
   }) async {
     lastCode = code;
     lastIntent = intent;

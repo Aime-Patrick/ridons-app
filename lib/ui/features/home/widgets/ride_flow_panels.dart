@@ -13,6 +13,8 @@ import '../../../core/widgets/ridons_cancellation_sheet.dart';
 import '../../../../domain/models/ride_stage.dart';
 import '../../../../domain/models/ride_bid.dart';
 import '../view_models/home_map_view_model.dart';
+import '../../../../domain/models/app_role.dart';
+import '../../../core/widgets/active_campaign_banner.dart';
 
 class RideFlowPanel extends StatelessWidget {
   const RideFlowPanel({
@@ -360,6 +362,7 @@ class _RouteSheet extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          const ActiveCampaignBanner(role: AppRole.passenger),
           RideLocationField(
             value: viewModel.pickupLabel,
             hint: 'my_current_location',

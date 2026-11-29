@@ -125,6 +125,16 @@ class PendingDriverDocumentStore {
     await _save(remaining);
   }
 
+  Future<void> clearForOwner(String ownerId) async {
+    if (ownerId.isEmpty) return;
+    final existing = await list(ownerId: ownerId);
+    for (final entry in existing) {
+      await deleteFile(entry);
+    }
+    final remaining = (await list()).where((entry) => entry.ownerId != ownerId);
+    await _save(remaining);
+  }
+
   Future<void> deleteFile(PendingDriverDocumentUpload entry) async {
     final file = File(entry.filePath);
     if (await file.exists()) await file.delete();

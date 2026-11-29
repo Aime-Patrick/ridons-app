@@ -15,6 +15,7 @@ import '../../core/theme/ridons_colors.dart';
 import '../../core/widgets/widgets.dart';
 import 'passenger_avatar.dart';
 import 'profile_photo_sheet.dart';
+import 'view_models/account_deletion_view_model.dart';
 
 class AccountSubpage extends StatelessWidget {
   const AccountSubpage({
@@ -727,9 +728,87 @@ class _ThemeChoiceTile extends StatelessWidget {
 class PrivacySettingsView extends ConsumerWidget {
   const PrivacySettingsView({super.key});
 
+  Future<void> _requestAccountDeletion(
+    BuildContext context,
+    WidgetRef ref,
+    SessionUser user,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('delete_account'.tr()),
+        content: Text(
+          user.availableRoles.contains(AppRole.driver)
+              ? 'delete_account_confirm_driver'.tr()
+              : 'delete_account_confirm'.tr(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text('cancel'.tr()),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: RidonsColors.primary,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text('request_deletion'.tr()),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final sessionNotifier = ref.read(authSessionProvider.notifier);
+    try {
+      final ticket = await ref
+          .read(accountDeletionViewModelProvider)
+          .submitRequest(
+            hasDriverAccess: user.availableRoles.contains(AppRole.driver),
+          );
+      if (!context.mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('deletion_request_received'.tr()),
+          content: Text(
+            'deletion_request_received_description'.tr(
+              namedArgs: {'ticket': ticket.ticketId},
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text('close'.tr()),
+            ),
+          ],
+        ),
+      );
+      await sessionNotifier.clearAfterDeletion(user.id);
+    } on AccountDeletionRequestException catch (error) {
+      if (!context.mounted) return;
+      final messageKey = switch (error.code) {
+        'account_deletion_service_not_configured' ||
+        'account_deletion_service_unavailable' =>
+          'deletion_request_service_unavailable',
+        'account_deletion_cleanup_blocked' ||
+        'account_deletion_not_confirmed' ||
+        'support_ticket_missing_id' =>
+          'deletion_request_could_not_finish',
+        _ => 'could_not_submit_deletion_request',
+      };
+      RidonsNotice.error(context, messageKey.tr());
+    } catch (_) {
+      if (!context.mounted) return;
+      RidonsNotice.error(context, 'could_not_submit_deletion_request'.tr());
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final user = ref.watch(authSessionProvider).asData?.value?.user;
+    final deletionViewModel = ref.watch(accountDeletionViewModelProvider);
     return AccountSubpage(
       title: 'privacy_security',
       child: ListView(
@@ -775,10 +854,38 @@ class PrivacySettingsView extends ConsumerWidget {
             trailing: const Icon(Icons.open_in_new, size: 18),
             onTap: () => _launch(Uri.parse(RidonsEnv.privacyUrl)),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 20),
           Text(
-            'policy_version'.tr(args: [RidonsEnv.policyVersion]),
-            style: TextStyle(color: context.ridonsMuted, fontSize: 12),
+            'account_data'.tr(),
+            style: TextStyle(
+              color: context.ridonsInk,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.delete_outline, color: RidonsColors.primary),
+            title: Text('delete_account'.tr()),
+            subtitle: Text('delete_account_subtitle'.tr()),
+            trailing: deletionViewModel.isSubmitting
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.chevron_right),
+            onTap: user == null || deletionViewModel.isSubmitting
+                ? null
+                : () => _requestAccountDeletion(context, ref, user),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.open_in_new, color: context.ridonsInk),
+            title: Text('deletion_policy'.tr()),
+            onTap: () => _launch(
+              Uri.parse('https://www.ridons.com/legal/delete-account'),
+            ),
           ),
         ],
       ),
