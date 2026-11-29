@@ -6,6 +6,7 @@ import '../../../data/services/location_service.dart';
 import '../../../data/services/places_service.dart';
 import '../../../data/services/routing_service.dart';
 import '../../../domain/models/ride_offer.dart';
+import '../../../domain/models/app_role.dart';
 import '../../../domain/models/session_user.dart';
 import '../../core/providers/session_providers.dart';
 import '../../core/theme/ridons_colors.dart';
@@ -13,6 +14,7 @@ import '../../core/widgets/ridons_notification_bell.dart';
 import '../../core/widgets/ridons_notice.dart';
 import '../../core/widgets/ridons_price_adjuster.dart';
 import '../../core/widgets/ridons_rating_prompt.dart';
+import '../../core/widgets/active_campaign_banner.dart';
 import '../account/passenger_avatar.dart';
 import '../account/driver_documents_view.dart';
 import '../notifications/notification_inbox_view.dart';
@@ -154,6 +156,7 @@ class _DriverIdleHome extends ConsumerWidget {
                   ),
                 ),
               ),
+              const ActiveCampaignBanner(role: AppRole.driver),
               const SizedBox(height: 20),
               if (!user.isVerified)
                 _DriverVerificationPendingCard(

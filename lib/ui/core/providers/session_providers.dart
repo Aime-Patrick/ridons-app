@@ -9,22 +9,28 @@ import '../../../data/repositories/phone_countries_repository.dart';
 import '../../../data/repositories/pricing_repository.dart';
 import '../../../data/services/api_client.dart';
 import '../../../data/services/google_sign_in_service.dart';
+import '../../../data/services/apple_sign_in_service.dart';
 import '../../../data/services/coverage_api.dart';
+import '../../../data/services/campaign_api.dart';
 import '../../../data/services/geo_api.dart';
 import '../../../data/services/driver_documents_service.dart';
 import '../../../data/services/notification_api.dart';
 import '../../../data/services/push_notification_service.dart';
 import '../../../data/services/pricing_api.dart';
 import '../../../data/services/prefs_store.dart';
+import '../../../data/services/pending_driver_document_store.dart';
+import '../../../data/services/recent_places_store.dart';
 import '../../../data/services/realtime_client.dart';
 import '../../../data/services/token_store.dart';
 import '../../../data/services/trip_api.dart';
 import '../../../data/services/support_api.dart';
 import '../../../domain/models/app_role.dart';
+import '../../../domain/models/app_campaign.dart';
 import '../../../domain/models/phone_country.dart';
 import '../../../domain/models/session_user.dart';
 import '../../features/auth/view_models/auth_view_model.dart';
 import '../../features/account/view_models/driver_documents_view_model.dart';
+import '../../features/account/view_models/account_deletion_view_model.dart';
 import '../../features/notifications/view_models/notification_center_view_model.dart';
 import '../../../data/repositories/driver_documents_repository.dart';
 import 'app_role_provider.dart';
@@ -48,6 +54,25 @@ final geoApiProvider = Provider<GeoApi>((ref) {
 final coverageApiProvider = Provider<CoverageApi>((ref) {
   return CoverageApi(ref.watch(apiClientProvider));
 });
+
+final campaignApiProvider = Provider<CampaignApi>((ref) {
+  return CampaignApi(ref.watch(apiClientProvider));
+});
+
+final activeCampaignsProvider =
+    FutureProvider.family<List<AppCampaign>, AppRole>((ref, role) {
+      // Refresh the per-role feed when the signed-in account changes.
+      final session = ref.watch(authSessionProvider).asData?.value;
+      if (session == null) return Future.value(const <AppCampaign>[]);
+      final refreshTimer = Timer(
+        const Duration(minutes: 3),
+        () => ref.invalidateSelf(),
+      );
+      ref.onDispose(refreshTimer.cancel);
+      return ref
+          .watch(campaignApiProvider)
+          .activeFor(role, accountId: session.user.id);
+    });
 
 final tripApiProvider = Provider<TripApi>((ref) {
   return TripApi(ref.watch(apiClientProvider));
@@ -110,6 +135,11 @@ final phoneCountriesProvider = ChangeNotifierProvider<PhoneCountriesController>(
 final supportApiProvider = Provider<SupportApi>((ref) {
   return SupportApi(ref.watch(apiClientProvider));
 });
+
+final accountDeletionViewModelProvider =
+    ChangeNotifierProvider.autoDispose<AccountDeletionViewModel>((ref) {
+      return AccountDeletionViewModel(ref.watch(supportApiProvider));
+    });
 
 final notificationApiProvider = Provider<NotificationApi>((ref) {
   return NotificationApi(ref.watch(apiClientProvider));
@@ -253,6 +283,28 @@ class AuthSessionNotifier extends AsyncNotifier<AuthSession?> {
     await ref.read(authRepositoryProvider).logout();
     state = const AsyncData(null);
   }
+
+  /// Removes local account-linked data after a deletion request is accepted.
+  /// The server remains the authority for deleting or retaining server records.
+  Future<void> clearAfterDeletion(String userId) async {
+    try {
+      await ref.read(pushNotificationServiceProvider).unregisterForUser(userId);
+    } catch (_) {}
+    try {
+      await RecentPlacesStore().clear(userId);
+    } catch (_) {}
+    try {
+      await PendingDriverDocumentStore().clearForOwner(userId);
+    } catch (_) {}
+    try {
+      await ref.read(prefsStoreProvider).clearPrivateAccountData();
+    } catch (_) {}
+    try {
+      await ref.read(authRepositoryProvider).logout();
+    } finally {
+      state = const AsyncData(null);
+    }
+  }
 }
 
 final onboardedProvider = FutureProvider<bool>((ref) {
@@ -267,6 +319,7 @@ final authViewModelProvider = ChangeNotifierProvider<AuthViewModel>((ref) {
   return AuthViewModel(
     authRepository: ref.watch(authRepositoryProvider),
     googleSignIn: GoogleSignInService(),
+    appleSignIn: AppleSignInService(),
   );
 });
 

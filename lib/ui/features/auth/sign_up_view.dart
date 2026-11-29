@@ -9,6 +9,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../data/config/api_config.dart';
 import '../../../domain/models/app_role.dart';
+import 'widgets/apple_auth_button.dart';
 import '../../core/providers/app_role_provider.dart';
 import '../../core/providers/session_providers.dart';
 import '../../core/routing/app_router.dart';
@@ -64,6 +65,32 @@ class _SignUpViewState extends ConsumerState<SignUpView> {
     );
     if (!mounted) return;
     if (vm.googlePhoneLinkToken != null) {
+      context.push(AppRoutes.signInPhone);
+      return;
+    }
+    if (session != null) {
+      await ref.read(authSessionProvider.notifier).setSession(session);
+      ref.read(appRoleProvider.notifier).state = session.user.role;
+      if (mounted) {
+        context.go(
+          session.needsProfile ? AppRoutes.signUpAccount : AppRoutes.home,
+        );
+      }
+      return;
+    }
+    if (vm.errorMessage != null) {
+      RidonsNotice.error(context, vm.errorMessage!.tr());
+    }
+  }
+
+  Future<void> _continueWithApple() async {
+    final vm = ref.read(authViewModelProvider);
+    vm.setSignupConsent(accepted: true);
+    final session = await vm.signInWithApple(
+      role: ref.read(appRoleProvider) ?? AppRole.passenger,
+    );
+    if (!mounted) return;
+    if (vm.applePhoneLinkToken != null) {
       context.push(AppRoutes.signInPhone);
       return;
     }
@@ -143,6 +170,16 @@ class _SignUpViewState extends ConsumerState<SignUpView> {
                         height: 20,
                       ),
                       onPressed: _continueWithGoogle,
+                    );
+                  },
+                ),
+                Consumer(
+                  builder: (context, ref, _) {
+                    final vm = ref.watch(authViewModelProvider);
+                    return AppleAuthButton(
+                      text: 'continue_with_apple'.tr(),
+                      isLoading: vm.appleSigningIn,
+                      onPressed: _continueWithApple,
                     );
                   },
                 ),

@@ -180,8 +180,8 @@ class _SignInViewState extends ConsumerState<SignInView> {
         _buildHeading('enter_your_number'.tr(), centered: true),
         const SizedBox(height: 8),
         Text(
-          vm.googlePhoneLinkToken != null
-              ? 'verify_phone_to_finish_google_signup'.tr()
+          vm.googlePhoneLinkToken != null || vm.applePhoneLinkToken != null
+              ? 'verify_phone_to_finish_social_signup'.tr()
               : 'verification_code_sent'.tr(),
           textAlign: TextAlign.center,
           style: TextStyle(

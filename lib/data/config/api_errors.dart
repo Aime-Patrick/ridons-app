@@ -22,6 +22,11 @@ String apiErrorMessage(DioException error, {required String fallback}) {
     'google_signin_unavailable' => 'google_signin_unavailable',
     'google_account_already_linked' => 'google_account_link_conflict',
     'google_account_link_conflict' => 'google_account_link_conflict',
+    'invalid_apple_token' => 'apple_signin_failed',
+    'apple_signin_unavailable' => 'apple_signin_unavailable',
+    'apple_account_already_linked' => 'apple_account_link_conflict',
+    'apple_account_link_conflict' => 'apple_account_link_conflict',
+    'apple_link_session_expired' => 'apple_link_session_expired',
     _ => null,
   };
   if (known != null) return known;

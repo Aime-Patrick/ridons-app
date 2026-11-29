@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import '../../domain/models/app_role.dart';
+import '../../domain/models/apple_auth_result.dart';
 import '../../domain/models/google_auth_result.dart';
 import '../../domain/models/session_user.dart';
 import '../config/api_errors.dart';
@@ -8,6 +9,17 @@ import '../services/api_client.dart';
 import '../services/token_store.dart';
 
 abstract class AuthRepository {
+  Future<AppleAuthResult> appleLogin({
+    required String idToken,
+    required String authorizationCode,
+    required String nonce,
+    required AppRole role,
+    String? firstName,
+    String? lastName,
+    required bool termsAccepted,
+    required bool privacyAccepted,
+    required String policyVersion,
+  });
   Future<GoogleAuthResult> googleLogin({
     required String idToken,
     required AppRole role,
@@ -24,6 +36,7 @@ abstract class AuthRepository {
     String? policyVersion,
     String consentSource = 'mobile',
     String? googleLinkToken,
+    String? appleLinkToken,
   });
   Future<AuthSession> verifyOtp({
     required String phone,
@@ -35,6 +48,7 @@ abstract class AuthRepository {
     String? policyVersion,
     String consentSource = 'mobile',
     String? googleLinkToken,
+    String? appleLinkToken,
   });
   Future<AuthSession> updateProfile({
     String? firstName,
@@ -58,6 +72,50 @@ class RemoteAuthRepository implements AuthRepository {
 
   final ApiClient _api;
   final TokenStore _tokens;
+
+  @override
+  Future<AppleAuthResult> appleLogin({
+    required String idToken,
+    required String authorizationCode,
+    required String nonce,
+    required AppRole role,
+    String? firstName,
+    String? lastName,
+    required bool termsAccepted,
+    required bool privacyAccepted,
+    required String policyVersion,
+  }) async {
+    try {
+      final response = await _api.dio.post<Map<String, dynamic>>(
+        '/auth/apple',
+        data: {
+          'idToken': idToken,
+          'authorizationCode': authorizationCode,
+          'nonce': nonce,
+          'role': role.name,
+          'firstName': ?firstName,
+          'lastName': ?lastName,
+          'termsAccepted': termsAccepted,
+          'privacyAccepted': privacyAccepted,
+          'policyVersion': policyVersion,
+        },
+      );
+      final json = response.data ?? const {};
+      if (json['requiresPhone'] == true) {
+        final pendingToken = '${json['pendingToken'] ?? ''}';
+        if (pendingToken.isEmpty) {
+          throw const AuthException('Could not start phone verification.');
+        }
+        return AppleAuthResult(pendingToken: pendingToken);
+      }
+      return AppleAuthResult(session: await _sessionFrom(json));
+    } on DioException catch (e) {
+      throw AuthException(
+        apiErrorMessage(e, fallback: 'Could not sign in with Apple.'),
+        code: errorCodeOf(e),
+      );
+    }
+  }
 
   @override
   Future<GoogleAuthResult> googleLogin({
@@ -105,6 +163,7 @@ class RemoteAuthRepository implements AuthRepository {
     String? policyVersion,
     String consentSource = 'mobile',
     String? googleLinkToken,
+    String? appleLinkToken,
   }) async {
     try {
       final response = await _api.dio.post<Map<String, dynamic>>(
@@ -118,6 +177,7 @@ class RemoteAuthRepository implements AuthRepository {
           'policyVersion': ?policyVersion,
           'consentSource': consentSource,
           'googleLinkToken': ?googleLinkToken,
+          'appleLinkToken': ?appleLinkToken,
         },
       );
       return response.data?['testMode'] == true;
@@ -140,6 +200,7 @@ class RemoteAuthRepository implements AuthRepository {
     String? policyVersion,
     String consentSource = 'mobile',
     String? googleLinkToken,
+    String? appleLinkToken,
   }) async {
     try {
       final response = await _api.dio.post<Map<String, dynamic>>(
@@ -154,6 +215,7 @@ class RemoteAuthRepository implements AuthRepository {
           'policyVersion': ?policyVersion,
           'consentSource': consentSource,
           'googleLinkToken': ?googleLinkToken,
+          'appleLinkToken': ?appleLinkToken,
         },
       );
       return await _sessionFrom(response.data ?? const {});
