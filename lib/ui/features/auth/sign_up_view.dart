@@ -181,6 +181,7 @@ class _SignUpViewState extends ConsumerState<SignUpView> {
                     );
                   },
                 ),
+                const SizedBox(height: 8),
                 Consumer(
                   builder: (context, ref, _) {
                     final vm = ref.watch(authViewModelProvider);
