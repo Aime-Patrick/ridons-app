@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../domain/models/cancellation_reason.dart';
@@ -33,6 +34,7 @@ class TripApi {
     required GeoPlace dropoff,
     required int offeredPrice,
     int suggestedPrice = 0,
+    int? maximumFareRwf,
     String paymentMethod = 'cash',
     String passengerName = '',
     int? offerTtlSec,
@@ -45,10 +47,14 @@ class TripApi {
         'fromName': pickup.name,
         'toName': dropoff.name,
         'passengerName': passengerName,
-        'offeredPrice': FarePolicy.normalize(offeredPrice),
+        'offeredPrice': FarePolicy.normalize(
+          offeredPrice,
+          maximum: maximumFareRwf ?? FarePolicy.maxRwf,
+        ),
         'suggestedPrice': FarePolicy.normalize(
           suggestedPrice,
           minimum: FarePolicy.suggestedMinRwf,
+          maximum: maximumFareRwf ?? FarePolicy.maxRwf,
         ),
         'paymentMethod': paymentMethod.toLowerCase(),
         'vehicleType': 'bike',
@@ -419,11 +425,34 @@ class TripApi {
   }
 
   Future<DriverStats> earnings({String period = 'today'}) async {
-    final response = await _api.dio.get<Map<String, dynamic>>(
-      '/driver/earnings',
-      queryParameters: {'period': period},
-    );
-    return DriverStats.fromJson(response.data ?? const {});
+    try {
+      final response = await _api.dio.get<Map<String, dynamic>>(
+        '/driver/earnings',
+        queryParameters: {'period': period},
+      );
+      final data = response.data ?? const <String, dynamic>{};
+      final stats = DriverStats.fromJson(data);
+      if (kDebugMode) {
+        debugPrint(
+          '[earnings-debug] period=$period status=${response.statusCode} '
+          'fields=${data.keys.toList()} total=${stats.total} '
+          'trips=${stats.trips} tripEarnings=${stats.tripEarnings} '
+          'questBonus=${stats.questBonus} buckets=${stats.series.length}',
+        );
+      }
+      return stats;
+    } on DioException catch (error) {
+      if (kDebugMode) {
+        final body = error.response?.data;
+        final code = body is Map ? body['error']?.toString() : null;
+        debugPrint(
+          '[earnings-debug] request failed period=$period '
+          'status=${error.response?.statusCode} type=${error.type} '
+          'backendCode=${code ?? 'none'}',
+        );
+      }
+      rethrow;
+    }
   }
 
   Future<List<ReceivedRating>> receivedRatings() async {

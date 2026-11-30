@@ -59,7 +59,20 @@ class _SignInViewState extends ConsumerState<SignInView> {
   Future<void> _continueToCode() async {
     final vm = ref.read(authViewModelProvider);
     final sent = await vm.sendCode(_phoneController.text, role: _role);
-    if (!mounted || !sent) return;
+    if (!mounted) return;
+    if (!sent) {
+      final error = vm.errorMessage;
+      if (error == 'google_link_session_expired' ||
+          error == 'apple_link_session_expired') {
+        vm.resetExpiredSocialLink(error!);
+        if (context.canPop()) {
+          context.pop();
+        } else {
+          context.go(AppRoutes.signUp);
+        }
+      }
+      return;
+    }
     context.push(AppRoutes.signInCode);
   }
 

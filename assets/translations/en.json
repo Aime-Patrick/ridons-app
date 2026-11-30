@@ -143,6 +143,7 @@
   "verify_phone_to_finish_google_signup": "Verify your phone number to finish setting up your account.",
   "google_signin_failed": "Google sign-in could not be completed. Please try again.",
   "google_signin_unavailable": "Google sign-in is temporarily unavailable. Please try again later.",
+  "google_link_session_expired": "Google sign-in expired before phone verification. Please try again.",
   "google_account_link_conflict": "This Google account or phone number is already linked to another account. Contact support if you need help.",
   "resend_code": "Resend code",
   "try_different_method": "Try a different method",
