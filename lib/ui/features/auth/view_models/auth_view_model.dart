@@ -37,6 +37,7 @@ class AuthViewModel extends ChangeNotifier {
   bool phoneTaken = false;
   bool userNotFound = false;
   String? errorMessage;
+  String? _pendingSignUpNotice;
   String? googlePhoneLinkToken;
   String? applePhoneLinkToken;
   int resendInSec = 0;
@@ -53,6 +54,27 @@ class AuthViewModel extends ChangeNotifier {
   void _clearSignupConsent() {
     signupTermsAccepted = false;
     signupPrivacyAccepted = false;
+  }
+
+  String? takePendingSignUpNotice() {
+    final notice = _pendingSignUpNotice;
+    _pendingSignUpNotice = null;
+    return notice;
+  }
+
+  void resetExpiredSocialLink(String messageKey) {
+    _resendTimer?.cancel();
+    _resendTimer = null;
+    resendInSec = 0;
+    pendingPhone = '';
+    otpCode = '';
+    testOtpMode = false;
+    googlePhoneLinkToken = null;
+    applePhoneLinkToken = null;
+    _clearSignupConsent();
+    errorMessage = null;
+    _pendingSignUpNotice = messageKey;
+    notifyListeners();
   }
 
   Timer? _resendTimer;

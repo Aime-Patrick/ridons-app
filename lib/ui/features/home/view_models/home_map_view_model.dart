@@ -1613,6 +1613,7 @@ class HomeMapViewModel extends ChangeNotifier {
     offeredPrice = FarePolicy.normalize(
       offeredPrice + delta,
       minimum: fareEstimate?.minPrice ?? FarePolicy.minRwf,
+      maximum: fareEstimate?.maxPrice ?? FarePolicy.maxRwf,
     );
     notifyListeners();
   }
@@ -1685,6 +1686,7 @@ class HomeMapViewModel extends ChangeNotifier {
         dropoff: to,
         offeredPrice: offeredPrice,
         suggestedPrice: fareEstimate?.suggestedPrice ?? offeredPrice,
+        maximumFareRwf: fareEstimate?.maxPrice,
         passengerName: passengerName,
       );
       liveRequestId = created.requestId;

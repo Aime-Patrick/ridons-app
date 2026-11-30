@@ -20,6 +20,7 @@ String apiErrorMessage(DioException error, {required String fallback}) {
     'legal_consent_required' => 'legal_consent_required',
     'invalid_google_token' => 'google_signin_failed',
     'google_signin_unavailable' => 'google_signin_unavailable',
+    'google_link_session_expired' => 'google_link_session_expired',
     'google_account_already_linked' => 'google_account_link_conflict',
     'google_account_link_conflict' => 'google_account_link_conflict',
     'invalid_apple_token' => 'apple_signin_failed',

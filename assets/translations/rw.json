@@ -143,6 +143,7 @@
   "verify_phone_to_finish_google_signup": "Emeza nimero ya telefone yawe kugira ngo urangize gufungura konti.",
   "google_signin_failed": "Kwinjira ukoresheje Google ntibyashobotse. Ongera ugerageze.",
   "google_signin_unavailable": "Kwinjira ukoresheje Google ntibiboneka ubu. Ongera ugerageze nyuma.",
+  "google_link_session_expired": "Igihe cyo kwinjira muri Google cyarangiye. Ongera ugerageze.",
   "google_account_link_conflict": "Iyi konti ya Google cyangwa nimero ya telefone isanzwe ihujwe n'indi konti. Vugana n'ubufasha niba ukeneye ubufasha.",
   "resend_code": "Ongera wohereze kode",
   "try_different_method": "Gerageza ubundi buryo",

@@ -111,6 +111,14 @@ class _SignUpViewState extends ConsumerState<SignUpView> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(authViewModelProvider, (previous, next) {
+      final notice = next.takePendingSignUpNotice();
+      if (notice == null) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) RidonsNotice.error(context, notice);
+      });
+    });
+
     final dark = Theme.of(context).brightness == Brightness.dark;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
