@@ -305,45 +305,40 @@ class _PendingChoiceCard extends StatelessWidget {
 
   final RideOffer offer;
 
-  static final _money = NumberFormat('#,###');
-
   @override
   Widget build(BuildContext context) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: context.ridonsFill,
+        color: Colors.transparent,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: RidonsColors.primary.withValues(alpha: .35)),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.hourglass_top, color: RidonsColors.primary),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'waiting_for_passenger_choice'.tr(),
-                  style: TextStyle(
-                    color: context.ridonsInk,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              if (offer.timerLabel.isNotEmpty)
-                Text(
-                  offer.timerLabel,
-                  style: const TextStyle(
-                    color: RidonsColors.primary,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-            ],
+          Text(
+            'waiting_for_passenger_choice'.tr(),
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: context.ridonsInk,
+              fontWeight: FontWeight.w800,
+            ),
           ),
-          const SizedBox(height: 10),
+          if (offer.timerLabel.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              offer.timerLabel,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: RidonsColors.primary,
+                fontWeight: FontWeight.w800,
+                fontSize: 18,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
           Text(
             '${offer.fromName.isEmpty ? 'pickup'.tr() : offer.fromName}  →  '
             '${offer.toName.isEmpty ? 'dropoff'.tr() : offer.toName}',
@@ -353,11 +348,6 @@ class _PendingChoiceCard extends StatelessWidget {
               color: context.ridonsInk,
               fontWeight: FontWeight.w600,
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            '${'accepted_fare'.tr()}: ${_money.format(offer.offeredPrice)} RWF',
-            style: TextStyle(color: context.ridonsMuted),
           ),
         ],
       ),

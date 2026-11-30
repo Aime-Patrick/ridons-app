@@ -381,16 +381,25 @@ class _TripSheetState extends State<_TripSheet> {
             _PassengerCard(ride: ride),
             if (driving) ...[
               const SizedBox(height: 12),
-              RidonsButton(
-                label: 'complete_trip',
-                isLoading: viewModel.busy,
-                onPressed: viewModel.startTrip,
-              ),
-              const SizedBox(height: 10),
-              RidonsButton(
-                label: 'trip_was_canceled',
-                variant: RidonsButtonVariant.secondary,
-                onPressed: () => _requestDriverCancellation(context, viewModel),
+              Row(
+                children: [
+                  Expanded(
+                    child: RidonsButton(
+                      label: 'trip_was_canceled',
+                      variant: RidonsButtonVariant.secondary,
+                      onPressed: () =>
+                          _requestDriverCancellation(context, viewModel),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: RidonsButton(
+                      label: 'complete_trip',
+                      isLoading: viewModel.busy,
+                      onPressed: viewModel.startTrip,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
               RidonsButton(

@@ -398,7 +398,7 @@
   "could_not_upload_document": "Could not upload this document.",
   "could_not_update_online": "Could not update online status.",
   "passenger_cancelled_ride": "The passenger cancelled this trip.",
-  "waiting_for_passenger_choice": "Offer accepted. Waiting for passenger to confirm you.",
+  "waiting_for_passenger_choice": "Waiting for passenger to confirm",
   "offer_taken_by_other": "Passenger chose another driver.",
   "could_not_refresh": "Could not refresh. Pull down to try again.",
   "could_not_send_code": "Could not send the code.",
