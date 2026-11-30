@@ -9,11 +9,8 @@ import '../../core/providers/session_providers.dart';
 import '../../core/routing/app_router.dart';
 import '../../core/widgets/widgets.dart';
 
-/// The only animated brand sequence shown when the app opens.
-///
-/// The native launch screen shows the static Ridons R while Flutter loads.
-/// Once Flutter is ready, this view runs the camera pull-back wordmark and
-/// then routes to the correct first screen.
+/// Shows the Ridons camera-pullback brand animation while restoring the user's
+/// session. The native launch screen displays the supplied static R first.
 class SplashView extends ConsumerStatefulWidget {
   const SplashView({super.key});
 
