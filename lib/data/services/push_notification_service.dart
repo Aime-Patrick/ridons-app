@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Color;
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'api_client.dart';
 
@@ -11,14 +13,19 @@ class PushNotificationService {
 
   final ApiClient _api;
   StreamSubscription<String>? _tokenSubscription;
+  StreamSubscription<RemoteMessage>? _foregroundMessageSubscription;
+  final FlutterLocalNotificationsPlugin _localNotifications =
+      FlutterLocalNotificationsPlugin();
   String? _userId;
   bool _firebaseReady = false;
+  bool _foregroundNotificationsReady = false;
 
   Future<void> registerForUser(String userId) async {
     if (userId.isEmpty || _userId == userId) return;
     try {
       await _ensureFirebase();
       final messaging = FirebaseMessaging.instance;
+      await _configureForegroundNotifications(messaging);
       final permission = await messaging.requestPermission(
         alert: true,
         badge: true,
@@ -62,6 +69,9 @@ class PushNotificationService {
       _userId = null;
       await _tokenSubscription?.cancel();
       _tokenSubscription = null;
+      await _foregroundMessageSubscription?.cancel();
+      _foregroundMessageSubscription = null;
+      _foregroundNotificationsReady = false;
     }
   }
 
@@ -70,6 +80,77 @@ class PushNotificationService {
       '/devices/register',
       data: {'token': token, 'platform': _platform, 'appId': 'com.ridons.mobile'},
     );
+  }
+
+  Future<void> _configureForegroundNotifications(
+    FirebaseMessaging messaging,
+  ) async {
+    if (_foregroundNotificationsReady) return;
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      await messaging.setForegroundNotificationPresentationOptions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      const initializationSettings = InitializationSettings(
+        android: AndroidInitializationSettings('ic_stat_ridons'),
+      );
+      await _localNotifications.initialize(settings: initializationSettings);
+      const channel = AndroidNotificationChannel(
+        'ridons_ride_updates',
+        'Ride updates',
+        description: 'Important updates about your rides and offers.',
+        importance: Importance.high,
+        playSound: true,
+      );
+      await _localNotifications
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >()
+          ?.createNotificationChannel(channel);
+    }
+
+    await _foregroundMessageSubscription?.cancel();
+    _foregroundMessageSubscription = FirebaseMessaging.onMessage.listen(
+      (message) => unawaited(_showForegroundNotification(message)),
+    );
+    _foregroundNotificationsReady = true;
+  }
+
+  Future<void> _showForegroundNotification(RemoteMessage message) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+
+    final remoteNotification = message.notification;
+    final title = remoteNotification?.title ?? message.data['title']?.toString();
+    final body = remoteNotification?.body ?? message.data['body']?.toString();
+    if ((title == null || title.isEmpty) && (body == null || body.isEmpty)) {
+      return;
+    }
+
+    const details = NotificationDetails(
+      android: AndroidNotificationDetails(
+        'ridons_ride_updates',
+        'Ride updates',
+        channelDescription: 'Important updates about your rides and offers.',
+        importance: Importance.high,
+        priority: Priority.high,
+        icon: 'ic_stat_ridons',
+        color: Color(0xFFC91D22),
+        playSound: true,
+      ),
+    );
+    try {
+      await _localNotifications.show(
+        id: message.messageId?.hashCode ?? DateTime.now().millisecondsSinceEpoch,
+        title: title,
+        body: body,
+        notificationDetails: details,
+      );
+    } catch (error) {
+      debugPrint('foreground notification display failed: $error');
+    }
   }
 
   Future<void> _ensureFirebase() async {
@@ -90,5 +171,7 @@ class PushNotificationService {
   Future<void> dispose() async {
     await _tokenSubscription?.cancel();
     _tokenSubscription = null;
+    await _foregroundMessageSubscription?.cancel();
+    _foregroundMessageSubscription = null;
   }
 }
