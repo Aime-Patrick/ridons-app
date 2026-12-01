@@ -1,7 +1,9 @@
 import 'dart:convert';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Loaded from `env.json` (emulator). Override with
 /// `--dart-define-from-file=env.usb.json` for a USB phone.
@@ -15,9 +17,12 @@ abstract final class RidonsEnv {
   static String notificationUrl = '';
   static String paymentUrl = '';
   static String etaUrl = '';
-  static String termsUrl = 'https://www.ridons.com/terms-and-conditions';
-  static String privacyUrl = 'https://www.ridons.com/privacy-policy';
+  static String termsUrl = 'https://www.ridons.com/legal';
+  static String privacyUrl = 'https://www.ridons.com/legal/privacy';
   static String policyVersion = '2026-10-17';
+  static const _legalConfigCacheKey = 'ridons.legalPolicyConfig';
+  static Future<void>? _legalConfigRequest;
+  static DateTime? _lastLegalConfigAttempt;
   static const googleIosClientId =
       '88632290482-0sthj8vu62emi08opr5q75bjr2dgbc3q.apps.googleusercontent.com';
   static const googleWebClientId =
@@ -72,6 +77,79 @@ abstract final class RidonsEnv {
     if (defineTerms.isNotEmpty) termsUrl = defineTerms;
     if (definePrivacy.isNotEmpty) privacyUrl = definePrivacy;
     if (definePolicyVersion.isNotEmpty) policyVersion = definePolicyVersion;
+
+    await _loadCachedLegalConfig();
+  }
+
+  static Future<void> refreshLegalPolicyConfig() {
+    final inFlight = _legalConfigRequest;
+    if (inFlight != null) return inFlight;
+    final lastAttempt = _lastLegalConfigAttempt;
+    if (lastAttempt != null &&
+        DateTime.now().difference(lastAttempt) < const Duration(minutes: 1)) {
+      return Future<void>.value();
+    }
+
+    final request = _fetchLegalPolicyConfig();
+    _legalConfigRequest = request;
+    return request.whenComplete(() {
+      _lastLegalConfigAttempt = DateTime.now();
+      _legalConfigRequest = null;
+    });
+  }
+
+  static Future<void> _fetchLegalPolicyConfig() async {
+    final gateway = defaultGatewayUrl().replaceFirst(RegExp(r'/$'), '');
+    if (gateway.isEmpty) return;
+    try {
+      final response = await Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 2),
+          receiveTimeout: const Duration(seconds: 2),
+        ),
+      ).get<Map<String, dynamic>>('$gateway/public/app-config/legal');
+      final data = response.data;
+      if (data == null || !_applyLegalConfig(data)) return;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_legalConfigCacheKey, jsonEncode(data));
+    } catch (_) {
+      // Use the last cached or bundled legal configuration while offline.
+    }
+  }
+
+  static Future<void> _loadCachedLegalConfig() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_legalConfigCacheKey);
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) _applyLegalConfig(decoded);
+    } catch (_) {
+      // A missing or invalid cache must not prevent app startup.
+    }
+  }
+
+  static bool _applyLegalConfig(Map<String, dynamic> config) {
+    final nextTerms = _httpsUrl(config['termsUrl']);
+    final nextPrivacy = _httpsUrl(config['privacyUrl']);
+    final nextVersion = config['policyVersion'];
+    if (nextTerms == null ||
+        nextPrivacy == null ||
+        nextVersion is! String ||
+        nextVersion.trim().isEmpty) {
+      return false;
+    }
+    termsUrl = nextTerms;
+    privacyUrl = nextPrivacy;
+    policyVersion = nextVersion.trim();
+    return true;
+  }
+
+  static String? _httpsUrl(Object? value) {
+    if (value is! String) return null;
+    final uri = Uri.tryParse(value.trim());
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return null;
+    return uri.toString();
   }
 
   static String _str(Map<String, dynamic> map, String key) {

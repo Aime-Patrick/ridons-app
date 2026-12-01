@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,10 +33,16 @@ class _SignUpViewState extends ConsumerState<SignUpView> {
   @override
   void initState() {
     super.initState();
+    unawaited(_refreshLegalPolicyConfig());
     _termsRecognizer = TapGestureRecognizer()
       ..onTap = () => _openLegal(RidonsEnv.termsUrl);
     _privacyRecognizer = TapGestureRecognizer()
       ..onTap = () => _openLegal(RidonsEnv.privacyUrl);
+  }
+
+  Future<void> _refreshLegalPolicyConfig() async {
+    await RidonsEnv.refreshLegalPolicyConfig();
+    if (mounted) setState(() {});
   }
 
   @override
@@ -52,12 +60,16 @@ class _SignUpViewState extends ConsumerState<SignUpView> {
     }
   }
 
-  void _continue() {
+  Future<void> _continue() async {
+    await _refreshLegalPolicyConfig();
+    if (!mounted) return;
     ref.read(authViewModelProvider).setSignupConsent(accepted: true);
     context.push(AppRoutes.signInPhone);
   }
 
   Future<void> _continueWithGoogle() async {
+    await _refreshLegalPolicyConfig();
+    if (!mounted) return;
     final vm = ref.read(authViewModelProvider);
     vm.setSignupConsent(accepted: true);
     final session = await vm.signInWithGoogle(
@@ -84,6 +96,8 @@ class _SignUpViewState extends ConsumerState<SignUpView> {
   }
 
   Future<void> _continueWithApple() async {
+    await _refreshLegalPolicyConfig();
+    if (!mounted) return;
     final vm = ref.read(authViewModelProvider);
     vm.setSignupConsent(accepted: true);
     final session = await vm.signInWithApple(

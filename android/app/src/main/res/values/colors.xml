@@ -3,4 +3,5 @@
     <color name="ic_launcher_background">#C91D22</color>
     <color name="ridons_splash">#C91D22</color>
     <color name="ridons_splash_dark">#7A1014</color>
+    <color name="ridons_notification_color">#C91D22</color>
 </resources>

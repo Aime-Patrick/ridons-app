@@ -48,6 +48,7 @@ class AuthViewModel extends ChangeNotifier {
   void setSignupConsent({required bool accepted}) {
     signupTermsAccepted = accepted;
     signupPrivacyAccepted = accepted;
+    signupPolicyVersion = RidonsEnv.policyVersion;
     notifyListeners();
   }
 
