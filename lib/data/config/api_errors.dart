@@ -28,6 +28,8 @@ String apiErrorMessage(DioException error, {required String fallback}) {
     'apple_account_already_linked' => 'apple_account_link_conflict',
     'apple_account_link_conflict' => 'apple_account_link_conflict',
     'apple_link_session_expired' => 'apple_link_session_expired',
+    'not_at_pickup' => 'driver_not_at_pickup',
+    'invalid_transition' => 'trip_status_changed',
     _ => null,
   };
   if (known != null) return known;

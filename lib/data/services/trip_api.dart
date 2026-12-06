@@ -58,7 +58,7 @@ class TripApi {
         ),
         'paymentMethod': paymentMethod.toLowerCase(),
         'vehicleType': 'bike',
-        if (offerTtlSec != null) 'offerTtlSec': offerTtlSec,
+        'offerTtlSec': ?offerTtlSec,
       },
     );
     final data = response.data ?? const {};

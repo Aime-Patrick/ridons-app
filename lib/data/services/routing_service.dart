@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
@@ -6,54 +5,35 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../domain/models/geo_place.dart';
+import '../../domain/models/fare_estimate.dart';
 import '../../domain/models/fare_policy.dart';
+import '../config/api_config.dart';
 
-/// Road geometry + metrics from OSRM (OpenStreetMap).
+/// Traffic-aware road routes from the Ridons backend (Google Routes API).
 ///
-/// Optimizations vs the public demo defaults:
-/// - Encoded polyline (smaller than GeoJSON)
-/// - In-memory TTL cache (rounded coords)
-/// - CancelToken to drop stale in-flight requests
-/// - Alternatives + turn steps when available
-///
-/// Profile is **driving** (road ETA). Self-host a Rwanda extract and set
-/// [osrmBaseUrl] for production speed; optional motorcycle profile later.
+/// Requests encoded road geometry and alternatives through the Ridons gateway.
+/// Stale in-flight requests are cancelled when a new route is needed. Google
+/// route content is intentionally not cached.
 class RoutingService {
-  RoutingService({
-    Dio? dio,
-    String? osrmBaseUrl,
-    this.profile = 'driving',
-    this.cacheTtl = const Duration(minutes: 8),
-    this.maxCacheEntries = 48,
-  }) : _osrmBase = (osrmBaseUrl ?? defaultOsrmBase).replaceAll(
-         RegExp(r'/+$'),
-         '',
-       ),
-       _dio =
-           dio ??
-           Dio(
-             BaseOptions(
-               // Public demo often takes 4–8s from emulators; don't cut early.
-               connectTimeout: const Duration(seconds: 10),
-               receiveTimeout: const Duration(seconds: 12),
-               headers: {
-                 'User-Agent': 'Ridons/1.0 (passenger app; https://ridons.app)',
-                 'Accept': 'application/json',
-               },
-             ),
-           );
-
-  /// Public OSRM demo — fine for local/dev; replace in prod.
-  static const defaultOsrmBase = 'https://router.project-osrm.org';
+  RoutingService({Dio? dio, String? apiBaseUrl})
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              // Public demo often takes 4–8s from emulators; don't cut early.
+              baseUrl: (apiBaseUrl ?? defaultGatewayUrl()).replaceAll(
+                RegExp(r'/+$'),
+                '',
+              ),
+              connectTimeout: const Duration(seconds: 6),
+              receiveTimeout: const Duration(seconds: 8),
+              headers: {'Accept': 'application/json'},
+            ),
+          );
 
   final Dio _dio;
-  final String _osrmBase;
-  final String profile;
-  final Duration cacheTtl;
-  final int maxCacheEntries;
   static const _distance = Distance();
 
-  final LinkedHashMap<String, _CacheEntry> _cache = LinkedHashMap();
   CancelToken? _inflight;
 
   /// Cancels any in-flight [route] call (e.g. user changed dropoff).
@@ -66,60 +46,28 @@ class RoutingService {
     GeoPlace from,
     GeoPlace to, {
     bool alternatives = true,
-    bool steps = false,
-    bool useCache = true,
     CancelToken? cancelToken,
   }) async {
-    final key = _cacheKey(from, to, alternatives: alternatives, steps: steps);
-    if (useCache) {
-      final hit = _cache[key];
-      if (hit != null && !hit.expired) {
-        _cache.remove(key);
-        _cache[key] = hit;
-        return hit.result;
-      }
-    }
-
     cancelInFlight();
     final token = cancelToken ?? CancelToken();
     _inflight = token;
 
     try {
-      final result = await _fetchRoute(
-        from,
-        to,
-        alternatives: alternatives,
-        steps: steps,
-        token: token,
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/routes/compute',
+        data: _routeRequest(from, to, alternatives: alternatives),
+        cancelToken: token,
       );
-      if (result != null) {
-        if (useCache) _putCache(key, result);
-        return result;
-      }
-      // One retry without alternatives (lighter payload).
-      if (alternatives && !token.isCancelled) {
-        final retry = await _fetchRoute(
-          from,
-          to,
-          alternatives: false,
-          steps: false,
-          token: token,
-        );
-        if (retry != null) {
-          if (useCache) _putCache(key, retry);
-          return retry;
-        }
-      }
-      return _straight(from, to);
+      return _parseRoutes(response.data?['routes']);
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) {
         rethrow;
       }
-      debugPrint('OSRM route failed: ${e.type} ${e.message}');
-      return _straight(from, to);
+      debugPrint('Google Routes request failed: ${e.type} ${e.message}');
+      rethrow;
     } catch (e) {
-      debugPrint('OSRM route error: $e');
-      return _straight(from, to);
+      debugPrint('Google Routes response error: $e');
+      rethrow;
     } finally {
       if (identical(_inflight, token)) {
         _inflight = null;
@@ -127,50 +75,79 @@ class RoutingService {
     }
   }
 
-  Future<RouteResult?> _fetchRoute(
+  /// Fetches route alternatives and the authoritative Ridons fare together.
+  /// This runs while the passenger previews the route so the estimate sheet
+  /// can reuse the result without another mobile-to-server round trip.
+  Future<RouteQuote> quote(
+    GeoPlace from,
+    GeoPlace to, {
+    String vehicleType = 'boda',
+  }) async {
+    cancelInFlight();
+    final token = CancelToken();
+    _inflight = token;
+    try {
+      final response = await _dio.post<Map<String, dynamic>>(
+        '/rides/quote',
+        data: {
+          ..._routeRequest(from, to, alternatives: true),
+          'vehicleType': vehicleType,
+        },
+        cancelToken: token,
+      );
+      final data = response.data ?? const <String, dynamic>{};
+      final route = _parseRoutes(data['routes']);
+      final fareData = data['fare'];
+      if (fareData is! Map) {
+        throw const FormatException('Fare quote missing from route response');
+      }
+      return RouteQuote(
+        route: route,
+        fare: FareEstimate.fromJson(Map<String, dynamic>.from(fareData)),
+      );
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) rethrow;
+      debugPrint('Google route and fare quote failed: ${e.type} ${e.message}');
+      rethrow;
+    } finally {
+      if (identical(_inflight, token)) _inflight = null;
+    }
+  }
+
+  Map<String, Object> _routeRequest(
     GeoPlace from,
     GeoPlace to, {
     required bool alternatives,
-    required bool steps,
-    required CancelToken token,
-  }) async {
-    final response = await _dio.get<Map<String, dynamic>>(
-      '$_osrmBase/route/v1/$profile/'
-      '${_fmt(from.longitude)},${_fmt(from.latitude)};'
-      '${_fmt(to.longitude)},${_fmt(to.latitude)}',
-      queryParameters: {
-        'overview': 'full',
-        'geometries': 'polyline',
-        'alternatives': alternatives ? 'true' : 'false',
-        'steps': steps ? 'true' : 'false',
-        'annotations': 'false',
-      },
-      cancelToken: token,
-    );
-    final routes = response.data?['routes'];
-    if (routes is! List || routes.isEmpty) return null;
+  }) => {
+    'from': [from.latitude, from.longitude],
+    'to': [to.latitude, to.longitude],
+    'alternatives': alternatives,
+  };
 
-    final parsed = <RouteResult>[];
-    for (final raw in routes) {
-      if (raw is! Map) continue;
-      final one = _parseRoute(Map<String, dynamic>.from(raw));
-      if (one != null) parsed.add(one);
+  RouteResult _parseRoutes(Object? rows) {
+    if (rows is! List || rows.isEmpty) {
+      throw const FormatException('Google Routes returned no route');
     }
-    if (parsed.isEmpty) return null;
-
+    final parsed = <RouteResult>[];
+    for (final raw in rows) {
+      if (raw is! Map) continue;
+      final route = _parseRoute(Map<String, dynamic>.from(raw));
+      if (route != null) parsed.add(route);
+    }
+    if (parsed.isEmpty) {
+      throw const FormatException('Google Routes returned invalid geometry');
+    }
     parsed.sort((a, b) {
       final byTime = a.durationMin.compareTo(b.durationMin);
-      if (byTime != 0) return byTime;
-      return a.distanceKm.compareTo(b.distanceKm);
+      return byTime != 0 ? byTime : a.distanceKm.compareTo(b.distanceKm);
     });
-
     return parsed.first.copyWith(
+      method: 'google_routes_two_wheeler',
       alternatives: parsed.skip(1).toList(growable: false),
-      method: 'osrm_$profile',
     );
   }
 
-  /// Instant estimate while OSRM loads (haversine × 1.25 @ 22 km/h).
+  /// Instant provisional estimate while the road route request is in flight.
   RouteResult estimateQuick(GeoPlace from, GeoPlace to) => _straight(from, to);
 
   /// Straight-line km (fallback only). Prefer [RouteResult.distanceKm].
@@ -225,48 +202,8 @@ class RoutingService {
       points: coords,
       distanceKm: _roundKm(km),
       durationMin: minutes,
-      method: 'osrm_$profile',
-      steps: _parseSteps(map['legs']),
+      method: 'google_routes_two_wheeler',
     );
-  }
-
-  List<RouteStep> _parseSteps(dynamic legs) {
-    if (legs is! List) return const [];
-    final out = <RouteStep>[];
-    for (final leg in legs) {
-      if (leg is! Map) continue;
-      final steps = leg['steps'];
-      if (steps is! List) continue;
-      for (final step in steps) {
-        if (step is! Map) continue;
-        final maneuver = step['maneuver'];
-        final loc = maneuver is Map ? maneuver['location'] : null;
-        LatLng? point;
-        if (loc is List && loc.length >= 2) {
-          point = LatLng(
-            (loc[1] as num).toDouble(),
-            (loc[0] as num).toDouble(),
-          );
-        }
-        final type = maneuver is Map ? '${maneuver['type'] ?? ''}' : '';
-        final modifier = maneuver is Map ? '${maneuver['modifier'] ?? ''}' : '';
-        final name = '${step['name'] ?? ''}'.trim();
-        final instruction = [
-          if (type.isNotEmpty) type,
-          if (modifier.isNotEmpty) modifier,
-          if (name.isNotEmpty) name,
-        ].join(' ').trim();
-        out.add(
-          RouteStep(
-            instruction: instruction.isEmpty ? 'continue' : instruction,
-            distanceM: (step['distance'] as num?)?.toDouble() ?? 0,
-            durationS: (step['duration'] as num?)?.toDouble() ?? 0,
-            location: point,
-          ),
-        );
-      }
-    }
-    return List.unmodifiable(out);
   }
 
   RouteResult _straight(GeoPlace from, GeoPlace to) {
@@ -290,33 +227,45 @@ class RoutingService {
 
   double _roundKm(double km) => (km * 10).round() / 10.0;
 
-  String _fmt(double v) => v.toStringAsFixed(6);
-
-  String _cacheKey(
-    GeoPlace from,
-    GeoPlace to, {
-    required bool alternatives,
-    required bool steps,
-  }) {
-    // ~11 m grid — enough for cache hits while dragging the pin slightly.
-    String q(double v) => (v * 1e4).round().toString();
-    return '$profile|'
-        '${q(from.latitude)},${q(from.longitude)}|'
-        '${q(to.latitude)},${q(to.longitude)}|'
-        'a${alternatives ? 1 : 0}s${steps ? 1 : 0}';
-  }
-
-  void _putCache(String key, RouteResult result) {
-    _cache.remove(key);
-    _cache[key] = _CacheEntry(result, DateTime.now().add(cacheTtl));
-    while (_cache.length > maxCacheEntries) {
-      _cache.remove(_cache.keys.first);
-    }
-  }
-
   /// Geographic point halfway along [points] by road length.
   static LatLng? midpointAlong(List<LatLng> points) {
     return pointAlong(points, 0.5);
+  }
+
+  /// Finds a point on one route's branch that is furthest from the other
+  /// routes. Returns null when the paths are effectively merged, so map
+  /// labels don't stack on top of a shared road segment.
+  static LatLng? distinctRouteLabelPoint(
+    List<List<LatLng>> routes,
+    int routeIndex, {
+    double minimumSeparationMeters = 60,
+  }) {
+    if (routeIndex < 0 || routeIndex >= routes.length) return null;
+    final route = routes[routeIndex];
+    if (route.length < 2) return null;
+    if (routes.length == 1) return midpointAlong(route);
+
+    LatLng? bestPoint;
+    var bestSeparation = 0.0;
+    // Sample away from the exact endpoints, where route lines and endpoint
+    // markers commonly converge.
+    for (var sample = 1; sample < 20; sample++) {
+      final point = pointAlong(route, sample / 20);
+      if (point == null) continue;
+      var nearestOtherRoute = double.infinity;
+      for (var index = 0; index < routes.length; index++) {
+        if (index == routeIndex || routes[index].length < 2) continue;
+        nearestOtherRoute = math.min(
+          nearestOtherRoute,
+          distanceToPolylineMeters(point, routes[index]),
+        );
+      }
+      if (nearestOtherRoute > bestSeparation) {
+        bestSeparation = nearestOtherRoute;
+        bestPoint = point;
+      }
+    }
+    return bestSeparation >= minimumSeparationMeters ? bestPoint : null;
   }
 
   /// Geographic point at [fraction] of the route length, measured along roads.
@@ -400,7 +349,7 @@ class RoutingService {
     return 2 * earth * math.asin(math.sqrt(x));
   }
 
-  /// Google-encoded polyline → [LatLng] list (OSRM default encoding).
+  /// Google encoded polyline → [LatLng] list.
   static List<LatLng> decodePolyline(String encoded) {
     final points = <LatLng>[];
     var index = 0;
@@ -434,15 +383,6 @@ class RoutingService {
   }
 }
 
-class _CacheEntry {
-  _CacheEntry(this.result, this.expiresAt);
-
-  final RouteResult result;
-  final DateTime expiresAt;
-
-  bool get expired => DateTime.now().isAfter(expiresAt);
-}
-
 class RouteStep {
   const RouteStep({
     required this.instruction,
@@ -462,7 +402,7 @@ class RouteResult {
     required this.points,
     required this.distanceKm,
     required this.durationMin,
-    this.method = 'osrm_driving',
+    this.method = 'google_routes_two_wheeler',
     this.steps = const [],
     this.alternatives = const [],
   });
@@ -501,4 +441,11 @@ class RouteResult {
       alternatives: alternatives ?? this.alternatives,
     );
   }
+}
+
+class RouteQuote {
+  const RouteQuote({required this.route, required this.fare});
+
+  final RouteResult route;
+  final FareEstimate fare;
 }

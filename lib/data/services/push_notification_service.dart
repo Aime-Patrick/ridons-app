@@ -9,6 +9,12 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'api_client.dart';
 
 class PushNotificationService {
+  static const _updatesChannelId = 'ridons_ride_updates';
+  // New IDs ensure Android applies the alert settings even if an older channel
+  // with different sound/vibration settings was already created on-device.
+  static const _offerChannelId = 'ridons_ride_offers_v2';
+  static const _urgentRideChannelId = 'ridons_ride_alerts_v2';
+
   PushNotificationService({required ApiClient apiClient}) : _api = apiClient;
 
   final ApiClient _api;
@@ -98,18 +104,38 @@ class PushNotificationService {
         android: AndroidInitializationSettings('ic_stat_ridons'),
       );
       await _localNotifications.initialize(settings: initializationSettings);
-      const channel = AndroidNotificationChannel(
-        'ridons_ride_updates',
-        'Ride updates',
-        description: 'Important updates about your rides and offers.',
-        importance: Importance.high,
-        playSound: true,
-      );
-      await _localNotifications
+      final androidNotifications = _localNotifications
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
-          >()
-          ?.createNotificationChannel(channel);
+          >();
+      await androidNotifications?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          _updatesChannelId,
+          'Ride updates',
+          description: 'General updates about your rides.',
+          importance: Importance.defaultImportance,
+        ),
+      );
+      await androidNotifications?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          _offerChannelId,
+          'Nearby ride offers',
+          description: 'New passenger offers available to you nearby.',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+        ),
+      );
+      await androidNotifications?.createNotificationChannel(
+        const AndroidNotificationChannel(
+          _urgentRideChannelId,
+          'Important ride alerts',
+          description: 'Important updates during an active ride.',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+        ),
+      );
     }
 
     await _foregroundMessageSubscription?.cancel();
@@ -129,16 +155,33 @@ class PushNotificationService {
       return;
     }
 
-    const details = NotificationDetails(
+    final type = message.data['type']?.toString();
+    final isOffer = type == 'incoming_request';
+    final isUrgentRideAlert = type == 'driver_arrived';
+    final channelId = isOffer
+        ? _offerChannelId
+        : isUrgentRideAlert
+        ? _urgentRideChannelId
+        : _updatesChannelId;
+    final channelName = isOffer
+        ? 'Nearby ride offers'
+        : isUrgentRideAlert
+        ? 'Important ride alerts'
+        : 'Ride updates';
+    final shouldAlert = isOffer || isUrgentRideAlert;
+    final details = NotificationDetails(
       android: AndroidNotificationDetails(
-        'ridons_ride_updates',
-        'Ride updates',
-        channelDescription: 'Important updates about your rides and offers.',
-        importance: Importance.high,
-        priority: Priority.high,
+        channelId,
+        channelName,
+        channelDescription: shouldAlert
+            ? 'Sound and vibration for time-sensitive ride notifications.'
+            : 'General updates about your rides.',
+        importance: shouldAlert ? Importance.max : Importance.defaultImportance,
+        priority: shouldAlert ? Priority.max : Priority.defaultPriority,
         icon: 'ic_stat_ridons',
-        color: Color(0xFFC91D22),
-        playSound: true,
+        color: const Color(0xFFC91D22),
+        playSound: shouldAlert,
+        enableVibration: shouldAlert,
       ),
     );
     try {

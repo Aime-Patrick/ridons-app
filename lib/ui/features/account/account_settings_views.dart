@@ -71,8 +71,9 @@ class AccountModeSettingsView extends ConsumerWidget {
     } on AuthException catch (error) {
       if (context.mounted) RidonsNotice.error(context, error.message);
     } catch (_) {
-      if (context.mounted)
+      if (context.mounted) {
         RidonsNotice.error(context, 'could_not_switch_mode'.tr());
+      }
     }
   }
 

@@ -93,31 +93,38 @@ class _CancellationReasonSheetState extends State<_CancellationReasonSheet> {
                 constraints: BoxConstraints(
                   maxHeight: MediaQuery.sizeOf(context).height * .46,
                 ),
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: widget.reasons.length,
-                  separatorBuilder: (_, __) =>
-                      Divider(height: 1, color: Theme.of(context).dividerColor),
-                  itemBuilder: (_, index) {
-                    final reason = widget.reasons[index];
-                    return RadioListTile<CancellationReason>(
-                      value: reason,
-                      groupValue: selected,
-                      contentPadding: EdgeInsets.zero,
-                      activeColor: RidonsColors.primary,
-                      title: Text(
-                        reason.labelFor(language),
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      onChanged: (value) => setState(() {
-                        selected = value;
-                        note.clear();
-                      }),
-                    );
+                child: RadioGroup<CancellationReason>(
+                  groupValue: selected,
+                  onChanged: (value) {
+                    if (value == null) return;
+                    setState(() {
+                      selected = value;
+                      note.clear();
+                    });
                   },
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: widget.reasons.length,
+                    separatorBuilder: (_, _) => Divider(
+                      height: 1,
+                      color: Theme.of(context).dividerColor,
+                    ),
+                    itemBuilder: (_, index) {
+                      final reason = widget.reasons[index];
+                      return RadioListTile<CancellationReason>(
+                        value: reason,
+                        contentPadding: EdgeInsets.zero,
+                        activeColor: RidonsColors.primary,
+                        title: Text(
+                          reason.labelFor(language),
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
               if (requiresNote) ...[

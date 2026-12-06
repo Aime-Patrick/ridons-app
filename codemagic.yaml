@@ -84,6 +84,10 @@ workflows:
           echo "NEXT_BUILD_NUMBER=${NEXT_BUILD_NUMBER}" >> $CM_ENV
       - name: Build Android App Bundle
         script: |
+          if [ -z "$GOOGLE_MAPS_ANDROID_API_KEY" ]; then
+            echo "GOOGLE_MAPS_ANDROID_API_KEY is required to build the Google Maps Android app."
+            exit 1
+          fi
           flutter build appbundle --release \
             --build-number="${BUILD_NUMBER}" \
             --dart-define=RIDONS_API_URL=https://api.ridons.com
@@ -92,6 +96,12 @@ workflows:
           xcode-project use-profiles
       - name: Build iOS IPA
         script: |
+          if [ -z "$GOOGLE_MAPS_IOS_API_KEY" ]; then
+            echo "GOOGLE_MAPS_IOS_API_KEY is required to build the Google Maps iOS app."
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Delete :GoogleMapsApiKey" ios/Runner/Info.plist >/dev/null 2>&1 || true
+          /usr/libexec/PlistBuddy -c "Add :GoogleMapsApiKey string $GOOGLE_MAPS_IOS_API_KEY" ios/Runner/Info.plist
           flutter build ipa --release \
             --build-number="${BUILD_NUMBER}" \
             --dart-define=RIDONS_API_URL=https://api.ridons.com
@@ -154,6 +164,12 @@ workflows:
           xcode-project use-profiles
       - name: Build iOS IPA
         script: |
+          if [ -z "$GOOGLE_MAPS_IOS_API_KEY" ]; then
+            echo "GOOGLE_MAPS_IOS_API_KEY is required to build the Google Maps iOS app."
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Delete :GoogleMapsApiKey" ios/Runner/Info.plist >/dev/null 2>&1 || true
+          /usr/libexec/PlistBuddy -c "Add :GoogleMapsApiKey string $GOOGLE_MAPS_IOS_API_KEY" ios/Runner/Info.plist
           flutter build ipa --release \
             --build-number="${BUILD_NUMBER}" \
             --dart-define=RIDONS_API_URL=https://api.ridons.com

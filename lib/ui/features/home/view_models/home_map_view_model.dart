@@ -107,6 +107,7 @@ class HomeMapViewModel extends ChangeNotifier {
   List<GeoPlace> suggestions = const [];
   List<GeoPlace> recentDestinations = const [];
   bool searchingPlaces = false;
+  bool placeSearchFailed = false;
   List<LatLng> routePoints = const [];
   List<RouteResult> routeAlternatives = const [];
   List<RouteStep> routeSteps = const [];
@@ -134,6 +135,9 @@ class HomeMapViewModel extends ChangeNotifier {
   double tripKm = 0;
   int tripDurationMin = 0;
   String routeMethod = '';
+  GeoPlace? _quotedPickup;
+  GeoPlace? _quotedDropoff;
+  Future<void>? _routeRefreshFuture;
   int? etaMinutes;
   double? etaDistanceKm;
   String? focusedDriverId;
@@ -519,14 +523,19 @@ class HomeMapViewModel extends ChangeNotifier {
 
   void _applyGps(Position position) {
     _lastFix = position;
-    _pickupFollowsGps = true;
     locationFixUnavailable = false;
-    pickup = GeoPlace(
-      name: pickup?.name ?? 'my_location',
-      subtitle: pickup?.subtitle ?? '',
-      latitude: position.latitude,
-      longitude: position.longitude,
-    );
+    // GPS updates the live user marker, but only updates the pickup while the
+    // passenger has not explicitly chosen a different pickup. In particular,
+    // a late location/reverse-geocoding result must not re-enable GPS-follow
+    // after the user has selected a point on the map.
+    if (_pickupFollowsGps) {
+      pickup = GeoPlace(
+        name: pickup?.name ?? 'my_location',
+        subtitle: pickup?.subtitle ?? '',
+        latitude: position.latitude,
+        longitude: position.longitude,
+      );
+    }
   }
 
   Future<void> _checkCurrentCoverage(Position position) async {
@@ -603,27 +612,28 @@ class HomeMapViewModel extends ChangeNotifier {
   }
 
   Future<void> _checkCoverageThenLoadFare(GeoPlace from, GeoPlace to) async {
-    // Start both requests together so coverage latency doesn't get added on
-    // top of pricing latency. Confirmation remains disabled until both checks
-    // finish, without covering the home map with a startup-style modal.
+    // Coverage runs alongside the route/quote request already started by the
+    // preview. Confirmation waits for both, without a blocking modal.
     _coverageRequestedForBooking = true;
-    final coverageRequest = _evaluateCoverage(from, to);
-    final fareRequest = _loadFareEstimate(from, to);
-    final allowed = await coverageRequest;
+    final allowed = await _evaluateCoverage(from, to);
     if (!_samePlace(from, pickup) || !_samePlace(to, dropoff)) {
-      unawaited(fareRequest);
       return;
     }
     if (!allowed) {
       if (coverageError == null) {
-        unawaited(fareRequest);
         loadingFareEstimate = false;
         stage = RideStage.preview;
         notifyListeners();
         return;
       }
     }
-    await fareRequest;
+    // Route preview may still be fetching Google route + fare together.
+    // Wait for that result rather than issuing a second estimate using the
+    // temporary straight-line distance shown during loading.
+    final routeRefresh = _routeRefreshFuture;
+    if (loadingRoute && routeRefresh != null) await routeRefresh;
+    if (!_samePlace(from, pickup) || !_samePlace(to, dropoff)) return;
+    if (!_hasQuoteFor(from, to)) await _loadFareEstimate(from, to);
   }
 
   Future<void> _refineFixAndName(Position? last) async {
@@ -1309,6 +1319,7 @@ class HomeMapViewModel extends ChangeNotifier {
 
   int _searchGen = 0;
   int _pinGen = 0;
+  LatLng? _mapViewportCenter;
   bool resolvingPin = false;
 
   void openSearch(LocationField field) {
@@ -1318,6 +1329,7 @@ class HomeMapViewModel extends ChangeNotifier {
     activeField = field;
     searchQuery = '';
     suggestions = const [];
+    placeSearchFailed = false;
     searchingPlaces = true;
     stage = RideStage.search;
     notifyListeners();
@@ -1370,6 +1382,7 @@ class HomeMapViewModel extends ChangeNotifier {
   void updateSearch(String query) {
     searchQuery = query;
     _searchDebounce?.cancel();
+    placeSearchFailed = false;
     if (showingRecentDestinations) {
       _searchGen++;
       suggestions = recentDestinations;
@@ -1405,6 +1418,7 @@ class HomeMapViewModel extends ChangeNotifier {
     }
     recentDestinations = places;
     suggestions = places;
+    placeSearchFailed = false;
     searchingPlaces = false;
     notifyListeners();
   }
@@ -1430,6 +1444,7 @@ class HomeMapViewModel extends ChangeNotifier {
     } catch (_) {
       if (gen != _searchGen) return;
       suggestions = const [];
+      placeSearchFailed = true;
       searchingPlaces = false;
       notifyListeners();
       return;
@@ -1437,6 +1452,7 @@ class HomeMapViewModel extends ChangeNotifier {
     if (gen != _searchGen) return;
     if (countryCodes.isEmpty) {
       suggestions = const [];
+      placeSearchFailed = false;
       searchingPlaces = false;
       notifyListeners();
       return;
@@ -1444,17 +1460,30 @@ class HomeMapViewModel extends ChangeNotifier {
     final origin =
         userPoint ??
         (pickup == null ? null : LatLng(pickup!.latitude, pickup!.longitude));
-    final results = await _placesService.search(
-      query: query,
-      latitude: origin?.latitude,
-      longitude: origin?.longitude,
-      countryCodes: countryCodes,
-    );
+    List<GeoPlace> results;
+    try {
+      results = await _placesService.search(
+        query: query,
+        latitude: origin?.latitude,
+        longitude: origin?.longitude,
+        countryCodes: countryCodes,
+      );
+    } catch (_) {
+      if (gen != _searchGen) return;
+      suggestions = const [];
+      placeSearchFailed = true;
+      searchingPlaces = false;
+      notifyListeners();
+      return;
+    }
     if (gen != _searchGen) return;
     suggestions = results;
+    placeSearchFailed = false;
     searchingPlaces = false;
     notifyListeners();
   }
+
+  void retryPlaceSearch() => updateSearch(searchQuery);
 
   Future<void> choosePlace(GeoPlace place) async {
     _stageBeforeSearch = null;
@@ -1487,8 +1516,14 @@ class HomeMapViewModel extends ChangeNotifier {
     _pinGen++;
     resolvingPin = false;
     pickCandidate = null;
+    final initialPin = _mapViewportCenter ?? mapCenter;
     stage = RideStage.pickOnMap;
     notifyListeners();
+    unawaited(pickOnMap(initialPin));
+  }
+
+  void updateMapViewportCenter(LatLng center) {
+    _mapViewportCenter = center;
   }
 
   void closeMapPicker() {
@@ -1546,10 +1581,16 @@ class HomeMapViewModel extends ChangeNotifier {
     if (from == null || to == null) return;
     stage = RideStage.estimate;
     offerTimer = Duration.zero;
-    offeredPrice = 0;
-    fareEstimate = null;
-    fareEstimateError = null;
-    loadingFareEstimate = true;
+    final quoteReady =
+        _hasQuoteFor(from, to) && (fareEstimate?.suggestedPrice ?? 0) > 0;
+    if (!quoteReady) {
+      offeredPrice = 0;
+      fareEstimate = null;
+      fareEstimateError = null;
+      loadingFareEstimate = true;
+    } else {
+      loadingFareEstimate = false;
+    }
     notifyListeners();
     unawaited(_checkCoverageThenLoadFare(from, to));
   }
@@ -1563,7 +1604,7 @@ class HomeMapViewModel extends ChangeNotifier {
       return;
     }
     try {
-      final isRoadRoute = routeMethod.startsWith('osrm_');
+      final isRoadRoute = routeMethod.startsWith('google_routes_');
       final estimate = isRoadRoute
           ? await repository.estimate(
               from: LatLng(from.latitude, from.longitude),
@@ -1604,6 +1645,11 @@ class HomeMapViewModel extends ChangeNotifier {
         (a.longitude - b.longitude).abs() < 0.000001;
   }
 
+  bool _hasQuoteFor(GeoPlace from, GeoPlace to) =>
+      _samePlace(from, _quotedPickup) &&
+      _samePlace(to, _quotedDropoff) &&
+      (fareEstimate?.suggestedPrice ?? 0) > 0;
+
   void adjustPrice(int delta) {
     if (stage != RideStage.estimate ||
         loadingFareEstimate ||
@@ -1637,7 +1683,7 @@ class HomeMapViewModel extends ChangeNotifier {
       fareEstimateError = null;
       notifyListeners();
       await _refreshRoute();
-      if (!routeMethod.startsWith('osrm_')) {
+      if (!routeMethod.startsWith('google_routes_')) {
         loadingFareEstimate = false;
         fareEstimateError = 'connect_to_confirm_offer';
         notifyListeners();
@@ -2108,7 +2154,13 @@ class HomeMapViewModel extends ChangeNotifier {
     } catch (_) {}
   }
 
-  Future<void> _refreshRoute() async {
+  Future<void> _refreshRoute() {
+    final refresh = _refreshRouteWork();
+    _routeRefreshFuture = refresh;
+    return refresh;
+  }
+
+  Future<void> _refreshRouteWork() async {
     final from = pickup;
     final to = dropoff;
     if (from == null || to == null) {
@@ -2125,6 +2177,16 @@ class HomeMapViewModel extends ChangeNotifier {
     }
 
     final gen = ++_routeGen;
+    final shouldFetchFare =
+        stage == RideStage.preview || stage == RideStage.estimate;
+    _quotedPickup = null;
+    _quotedDropoff = null;
+    if (shouldFetchFare) {
+      fareEstimate = null;
+      offeredPrice = 0;
+      fareEstimateError = null;
+      loadingFareEstimate = true;
+    }
     _lastRoutedPickup = LatLng(from.latitude, from.longitude);
 
     // Soft ETA numbers for the sheet only — never draw a straight-line
@@ -2140,7 +2202,35 @@ class HomeMapViewModel extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final result = await _routingService.route(from, to);
+      late RouteResult result;
+      if (shouldFetchFare && _pricingRepository != null) {
+        try {
+          final quote = await _routingService.quote(from, to);
+          result = quote.route;
+          if (gen != _routeGen ||
+              !_samePlace(from, pickup) ||
+              !_samePlace(to, dropoff)) {
+            return;
+          }
+          fareEstimate = quote.fare;
+          offeredPrice = quote.fare.suggestedPrice;
+          loadingFareEstimate = false;
+          fareEstimateError = quote.fare.suggestedPrice > 0
+              ? null
+              : 'price_service_no_fare';
+          _quotedPickup = from;
+          _quotedDropoff = to;
+          unawaited(_pricingRepository.cacheAuthoritativeEstimate(quote.fare));
+        } catch (error) {
+          if (error is DioException && CancelToken.isCancel(error)) rethrow;
+          if (gen != _routeGen) return;
+          // Keep the map route usable while the combined quote endpoint is
+          // being deployed or if fare pricing is temporarily unavailable.
+          result = await _routingService.route(from, to);
+        }
+      } else {
+        result = await _routingService.route(from, to);
+      }
       if (gen != _routeGen) return;
       // RoutingService sorts by duration and returns the fastest route first.
       // Use it automatically; retain alternatives for map context only.
@@ -2152,14 +2242,29 @@ class HomeMapViewModel extends ChangeNotifier {
       routeMethod = result.method;
     } catch (_) {
       if (gen != _routeGen) return;
-      // Only fall back to a straight line if OSRM truly failed.
-      routePoints = quick.points;
+      // Do not draw a fabricated straight line as if it were a road route.
+      routePoints = const [];
       routeAlternatives = const [];
       routeSteps = quick.steps;
-      routeMethod = quick.method;
+      routeMethod = '';
+      tripKm = 0;
+      tripDurationMin = 0;
     }
     if (gen != _routeGen) return;
     loadingRoute = false;
+    if (shouldFetchFare &&
+        !_hasQuoteFor(from, to) &&
+        fareEstimate == null &&
+        stage == RideStage.estimate) {
+      if (routeMethod.startsWith('google_routes_')) {
+        unawaited(_loadFareEstimate(from, to));
+      } else {
+        loadingFareEstimate = false;
+        fareEstimateError = 'connect_to_confirm_offer';
+      }
+    } else if (shouldFetchFare && fareEstimate == null) {
+      loadingFareEstimate = false;
+    }
     notifyListeners();
     unawaited(_refreshNearby());
   }

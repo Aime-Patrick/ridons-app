@@ -166,16 +166,12 @@ class _OutlineTile extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.subtitle,
-    this.badge,
-    this.showDot = false,
     this.showChevron = true,
   });
 
   final IconData icon;
   final String label;
   final String? subtitle;
-  final int? badge;
-  final bool showDot;
   final bool showChevron;
   final VoidCallback onTap;
 
@@ -194,24 +190,7 @@ class _OutlineTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(icon, color: context.ridonsInk, size: 24),
-                  if (showDot)
-                    const Positioned(
-                      right: -1,
-                      top: -1,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: RidonsColors.primary,
-                          shape: BoxShape.circle,
-                        ),
-                        child: SizedBox(width: 8, height: 8),
-                      ),
-                    ),
-                ],
-              ),
+              Icon(icon, color: context.ridonsInk, size: 24),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -236,25 +215,7 @@ class _OutlineTile extends StatelessWidget {
                   ],
                 ),
               ),
-              if (badge != null)
-                Container(
-                  width: 28,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: const BoxDecoration(
-                    color: RidonsColors.primary,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Text(
-                    '$badge',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                )
-              else if (showChevron)
+              if (showChevron)
                 Icon(Icons.chevron_right_rounded, color: context.ridonsInk),
             ],
           ),

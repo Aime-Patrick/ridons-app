@@ -21,8 +21,8 @@ class PricingApi {
         'from': [from.latitude, from.longitude],
         'to': [to.latitude, to.longitude],
         'vehicleType': vehicleType,
-        if (roadDistanceKm != null) 'roadDistanceKm': roadDistanceKm,
-        if (routeDurationMin != null) 'routeDurationMin': routeDurationMin,
+        'roadDistanceKm': ?roadDistanceKm,
+        'routeDurationMin': ?routeDurationMin,
       },
     );
     return FareEstimate.fromJson(response.data ?? const {});

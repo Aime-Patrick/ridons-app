@@ -55,7 +55,7 @@ class AppleSignInService {
       throw StateError('Apple sign-in state did not match.');
     }
     final authorizationCode = credential.authorizationCode;
-    if (authorizationCode == null || authorizationCode.isEmpty) {
+    if (authorizationCode.isEmpty) {
       throw StateError('Apple did not return an authorization code.');
     }
     return AppleIdentityCredential(
