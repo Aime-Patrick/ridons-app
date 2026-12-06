@@ -1,7 +1,8 @@
+import 'dart:async';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
 import 'package:latlong2/latlong.dart';
 
 import '../../core/providers/session_providers.dart';
@@ -12,20 +13,18 @@ import '../../../data/services/places_service.dart';
 import '../../../data/services/routing_service.dart';
 import '../../../domain/models/geo_place.dart';
 import '../../../domain/models/ride_stage.dart';
-import '../../../domain/models/session_user.dart';
-import '../account/passenger_avatar.dart';
 import '../notifications/notification_inbox_view.dart';
 import '../../core/widgets/map_marker_info_sheet.dart';
 import '../../core/widgets/ridons_notice.dart';
 import '../../core/widgets/ridons_notification_bell.dart';
-import '../../core/widgets/ridons_animated_marker.dart';
 import '../../core/widgets/ridons_map_view.dart';
+import '../../core/widgets/google_map_marker_factory.dart';
 import '../../core/widgets/ridons_trip_sheet.dart';
 import 'view_models/home_map_view_model.dart';
 import 'widgets/ride_flow_panels.dart';
 import 'widgets/coverage_status_sheet.dart';
 
-/// Passenger home: OpenStreetMap, route request, offer, match, manual payment.
+/// Passenger home: Google Maps, route request, offer, match, manual payment.
 class HomeMapView extends ConsumerStatefulWidget {
   const HomeMapView({super.key});
 
@@ -36,12 +35,26 @@ class HomeMapView extends ConsumerStatefulWidget {
 class HomeMapViewState extends ConsumerState<HomeMapView> {
   late final HomeMapViewModel _viewModel;
   final CompassService _compassService = CompassService();
-  final MapController _mapController = MapController();
+  final RidonsMapController _mapController = RidonsMapController();
   final DraggableScrollableController _sheetController =
       DraggableScrollableController();
+  final Completer<void> _mapReadyCompleter = Completer<void>();
   List<LatLng> _fittedRoute = const [];
+  List<LatLng>? _pendingRoutePresentation;
+  var _routePresentationRunning = false;
+  var _routeAnimationEnabled = true;
+  gmaps.BitmapDescriptor? _pickerMarkerIcon;
+  gmaps.BitmapDescriptor? _passengerMarkerIcon;
+  gmaps.BitmapDescriptor? _driverMarkerIcon;
+  gmaps.BitmapDescriptor? _assignedDriverMarkerIcon;
+  gmaps.BitmapDescriptor? _pickupMarkerIcon;
+  gmaps.BitmapDescriptor? _dropoffMarkerIcon;
+  Map<String, gmaps.BitmapDescriptor> _etaMarkerIcons = const {};
+  String? _etaMarkerSignature;
+  bool? _isDarkTheme;
   var _didCenterOnGps = false;
   var _followLocation = true;
+  var _previewedRouteIndex = 0;
   var _mapReady = false;
   RideStage? _sheetStage;
   var _sheetHasDropoff = false;
@@ -54,7 +67,9 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
     _viewModel = HomeMapViewModel(
       locationService: LocationService(),
       placesService: PlacesService(apiClient: ref.read(apiClientProvider)),
-      routingService: RoutingService(),
+      // Share the authenticated gateway client so route/quote requests carry
+      // the same session and refresh behavior as the rest of booking.
+      routingService: RoutingService(dio: ref.read(apiClientProvider).dio),
       geoApi: ref.read(geoApiProvider),
       realtime: ref.read(realtimeClientProvider),
       coverageApi: ref.read(coverageApiProvider),
@@ -70,6 +85,80 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
     _viewModel.bootstrap();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (_isDarkTheme == isDark) return;
+    _isDarkTheme = isDark;
+    _etaMarkerSignature = null;
+    unawaited(_loadMapMarkerIcons(isDark: isDark));
+  }
+
+  Future<void> _loadMapMarkerIcons({required bool isDark}) async {
+    final icons = await Future.wait([
+      GoogleMapMarkerFactory.passenger(),
+      GoogleMapMarkerFactory.driver(),
+      GoogleMapMarkerFactory.driver(assigned: true),
+      GoogleMapMarkerFactory.endpoint(
+        color: isDark ? Colors.white : RidonsColors.navy,
+        centerColor: isDark ? RidonsColors.navy : Colors.white,
+      ),
+      GoogleMapMarkerFactory.endpoint(color: RidonsColors.primary),
+    ]);
+    if (!mounted || _isDarkTheme != isDark) return;
+    setState(() {
+      _passengerMarkerIcon = icons[0];
+      _driverMarkerIcon = icons[1];
+      _assignedDriverMarkerIcon = icons[2];
+      _pickupMarkerIcon = icons[3];
+      _dropoffMarkerIcon = icons[4];
+      _pickerMarkerIcon = icons[4];
+    });
+    _refreshEtaMarkerIcons();
+  }
+
+  void _refreshEtaMarkerIcons() {
+    final routes = [
+      ..._viewModel.routeAlternatives,
+    ];
+    final signature = routes
+        .map((route) =>
+            '${route.durationMin}:${route.distanceKm.toStringAsFixed(1)}')
+        .join('|');
+    final mainSignature =
+        '${_viewModel.tripDurationMin}:${_viewModel.tripKm.toStringAsFixed(1)}';
+    final dark = _isDarkTheme ?? false;
+    final nextSignature = '$mainSignature|$signature|dark=$dark';
+    if (_etaMarkerSignature == nextSignature || _viewModel.routePoints.length < 2) {
+      return;
+    }
+    _etaMarkerSignature = nextSignature;
+    final futures = <Future<gmaps.BitmapDescriptor>>[
+      GoogleMapMarkerFactory.etaBadge(
+        eta: _viewModel.tripEtaLabel,
+        dark: dark,
+      ),
+      for (var i = 0; i < routes.length; i++)
+        GoogleMapMarkerFactory.etaBadge(
+          eta: '${routes[i].durationMin} min',
+          alternative: true,
+          dark: dark,
+        ),
+    ];
+    unawaited(() async {
+      final icons = await Future.wait(futures);
+      if (!mounted || _etaMarkerSignature != nextSignature) return;
+      setState(() {
+        _etaMarkerIcons = {
+          'route-eta-0': icons[0],
+          for (var i = 0; i < routes.length; i++)
+            'route-eta-${i + 1}': icons[i + 1],
+        };
+      });
+    }());
+  }
+
   Future<void> rebookReverse({
     required GeoPlace pickup,
     required GeoPlace dropoff,
@@ -78,6 +167,7 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
   }
 
   void _onViewModel() {
+    _refreshEtaMarkerIcons();
     if (_viewModel.driverArrivedNotice) {
       _viewModel.clearDriverArrivedNotice();
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -85,35 +175,117 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
         RidonsNotice.info(context, 'driver_has_arrived');
       });
     }
-    _maybeResizeSheet();
     _centerOnGpsIfNeeded();
 
     final route = _viewModel.routePoints;
     if (route.length >= 2 && !_sameRoute(route, _fittedRoute)) {
+      _previewedRouteIndex = 0;
       _fittedRoute = List<LatLng>.from(route);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _viewModel.routePoints.length < 2) return;
-        try {
-          _mapController.fitCamera(
-            CameraFit.bounds(
-              bounds: LatLngBounds.fromPoints(_viewModel.routePoints),
-              padding: const EdgeInsets.fromLTRB(48, 120, 48, 280),
-            ),
-          );
-        } catch (_) {}
+      if (_isRoutePlanningStage) {
+        _queueRoutePresentation(route);
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _viewModel.routePoints.length < 2) return;
+          _fitRouteCamera(_viewModel.routePoints);
+        });
+      }
+    } else if (route.length < 2 && _fittedRoute.isNotEmpty) {
+      _fittedRoute = const [];
+    }
+    _maybeResizeSheet();
+  }
+
+  bool get _isRoutePlanningStage =>
+      _viewModel.stage == RideStage.route ||
+      _viewModel.stage == RideStage.preview ||
+      _viewModel.stage == RideStage.estimate;
+
+  void _queueRoutePresentation(List<LatLng> route) {
+    _pendingRoutePresentation = List<LatLng>.from(route);
+    _routeAnimationEnabled = false;
+    // The route-stage sheet normally expands when the stage changes. Mark it
+    // handled here so it can collapse first and remain out of the map's way.
+    _sheetStage = _viewModel.stage;
+    _sheetHasDropoff = _viewModel.dropoff != null;
+    if (_routePresentationRunning) return;
+
+    _routePresentationRunning = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_presentQueuedRoutes());
+    });
+  }
+
+  Future<void> _presentQueuedRoutes() async {
+    while (mounted && _pendingRoutePresentation != null) {
+      final route = _pendingRoutePresentation!;
+      _pendingRoutePresentation = null;
+
+      // Hide route polylines, then sequence sheet, camera, and route reveal.
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) break;
+      await _collapseSheetForRoute();
+      if (!mounted) break;
+      if (_pendingRoutePresentation != null ||
+          !_sameRoute(route, _viewModel.routePoints)) {
+        continue;
+      }
+
+      if (!_mapReady) await _mapReadyCompleter.future;
+      if (!mounted) break;
+      await _fitRouteCamera(route);
+      if (!mounted) break;
+      if (_pendingRoutePresentation != null ||
+          !_sameRoute(route, _viewModel.routePoints)) {
+        continue;
+      }
+
+      setState(() {
+        _routeAnimationEnabled = true;
+        _sheetStage = _viewModel.stage;
+        _sheetHasDropoff = _viewModel.dropoff != null;
       });
     }
+    _routePresentationRunning = false;
+  }
+
+  Future<void> _collapseSheetForRoute() async {
+    if (!_sheetController.isAttached ||
+        _sheetController.size <= _sheetMinSize + 0.02) {
+      return;
+    }
+    try {
+      await _sheetController.animateTo(
+        _sheetMinSize,
+        duration: (MediaQuery.maybeOf(context)?.disableAnimations ?? false)
+            ? Duration.zero
+            : const Duration(milliseconds: 320),
+        curve: Curves.easeInOutCubic,
+      );
+    } catch (_) {
+      // A user drag can interrupt the sheet animation; continue with the map
+      // presentation using the sheet's current extent.
+    }
+  }
+
+  Future<void> _fitRouteCamera(List<LatLng> points) async {
+    if (points.length < 2) return;
+    try {
+      await _mapController.fitPoints(
+        points,
+        // fitPoints maps this to a uniform Google Maps bounds inset. Keep it
+        // compact so the camera doesn't zoom farther out than the route needs.
+        const EdgeInsets.all(64),
+      );
+    } catch (_) {}
   }
 
   void _fitRoute() {
     final points = _viewModel.routePoints;
     if (points.length < 2) return;
     try {
-      _mapController.fitCamera(
-        CameraFit.bounds(
-          bounds: LatLngBounds.fromPoints(points),
-          padding: const EdgeInsets.fromLTRB(48, 120, 48, 280),
-        ),
+      _mapController.fitPoints(
+        points,
+        const EdgeInsets.all(80),
       );
     } catch (_) {}
   }
@@ -157,11 +329,18 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
 
   bool _sameRoute(List<LatLng> a, List<LatLng> b) {
     if (a.length != b.length || a.length < 2) return false;
-    return a.first == b.first && a.last == b.last;
+    for (var index = 0; index < a.length; index++) {
+      if (a[index].latitude != b[index].latitude ||
+          a[index].longitude != b[index].longitude) {
+        return false;
+      }
+    }
+    return true;
   }
 
   @override
   void dispose() {
+    if (!_mapReadyCompleter.isCompleted) _mapReadyCompleter.complete();
     _sheetController
       ..removeListener(_onSheetMoved)
       ..dispose();
@@ -212,6 +391,7 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
         !_viewModel.bootstrapped) {
       return;
     }
+    if (_routePresentationRunning || _pendingRoutePresentation != null) return;
     final target = _sheetInitialSize.clamp(_sheetMinSize, _sheetMaxSize);
     if (_sheetStage == stage && _sheetHasDropoff == hasDropoff) {
       return;
@@ -302,6 +482,19 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
                 child: _PassengerMap(
                   controller: _mapController,
                   viewModel: _viewModel,
+                  routeAnimationEnabled: _routeAnimationEnabled,
+                  pickerMarkerIcon: _pickerMarkerIcon,
+                  passengerMarkerIcon: _passengerMarkerIcon,
+                  driverMarkerIcon: _driverMarkerIcon,
+                  assignedDriverMarkerIcon: _assignedDriverMarkerIcon,
+                  pickupMarkerIcon: _pickupMarkerIcon,
+                  dropoffMarkerIcon: _dropoffMarkerIcon,
+                  etaMarkerIcons: _etaMarkerIcons,
+                  previewedRouteIndex: _previewedRouteIndex,
+                  onRoutePreview: (index) {
+                    if (_previewedRouteIndex == index) return;
+                    setState(() => _previewedRouteIndex = index);
+                  },
                   sheetFraction: sheetFraction,
                   followLocation:
                       _followLocation && _shouldFollowPassengerLocation,
@@ -320,22 +513,21 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
                       ),
                     ),
                   ),
-                  onRecenter:
-                      askingLocation || searching ? null : _recenterOnYou,
+                  onRecenter: askingLocation || searching
+                      ? null
+                      : _recenterOnYou,
                   onMapInteraction: _pauseLocationFollow,
                   deviceHeadingStream: _compassService.headingStream,
-                  user: ref.watch(authSessionProvider).asData?.value?.user,
-                  token: ref.watch(authSessionProvider).asData?.value?.token,
                   onMapTap: askingLocation ? null : _collapseSheet,
                   onMapReady: () {
                     _mapReady = true;
+                    if (!_mapReadyCompleter.isCompleted) {
+                      _mapReadyCompleter.complete();
+                    }
                     _centerOnGpsIfNeeded();
                   },
                 ),
               ),
-              // Fixed crosshair shown while the user is picking a location
-              // by dragging the map. The pin sits at the screen center and
-              // the map moves under it — no tapping required.
               Positioned(
                 top: 0,
                 left: 0,
@@ -345,16 +537,19 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
                   visible: showDestinationChip,
                 ),
               ),
-              if (showRideSheet)
-                Positioned.fill(
+              Positioned.fill(
+                key: const ValueKey('passenger-trip-sheet-layer'),
+                child: Offstage(
+                  offstage: !showRideSheet,
                   child: RidonsTripSheetHost(
                     controller: _sheetController,
                     initialChildSize: 0.34,
                     minChildSize: _sheetMinSize,
                     maxChildSize: _sheetMaxSize,
                     snapSizes: _sheetSnapSizes,
-                    // Keep initial size stable so didUpdateWidget does not
-                    // replace extent mid-build.
+                    // Keep one sheet mounted while the screen changes stages;
+                    // conditional mounting can attach this controller to a new
+                    // sheet before the old sheet has detached.
                     child: RideFlowPanel(
                       key: ValueKey(_viewModel.stage),
                       viewModel: _viewModel,
@@ -363,6 +558,7 @@ class HomeMapViewState extends ConsumerState<HomeMapView> {
                     ),
                   ),
                 ),
+              ),
               if (searching || success)
                 Positioned.fill(
                   child: RideFlowPanel(
@@ -450,11 +646,7 @@ class _LocationFixHint extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
             children: [
-              Icon(
-                Icons.my_location_rounded,
-                size: 18,
-                color: colors.primary,
-              ),
+              Icon(Icons.my_location_rounded, size: 18, color: colors.primary),
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
@@ -478,7 +670,11 @@ class _LocationFixHint extends StatelessWidget {
                   ),
                 )
               else
-                Icon(Icons.refresh_rounded, size: 18, color: context.ridonsMuted),
+                Icon(
+                  Icons.refresh_rounded,
+                  size: 18,
+                  color: context.ridonsMuted,
+                ),
             ],
           ),
         ),
@@ -577,27 +773,43 @@ class _PassengerMap extends StatelessWidget {
   const _PassengerMap({
     required this.controller,
     required this.viewModel,
+    required this.routeAnimationEnabled,
+    required this.pickerMarkerIcon,
+    required this.passengerMarkerIcon,
+    required this.driverMarkerIcon,
+    required this.assignedDriverMarkerIcon,
+    required this.pickupMarkerIcon,
+    required this.dropoffMarkerIcon,
+    required this.etaMarkerIcons,
+    required this.previewedRouteIndex,
+    required this.onRoutePreview,
     required this.sheetFraction,
     required this.followLocation,
     required this.deviceHeadingStream,
     required this.topTrailingControl,
     this.onRecenter,
-    this.user,
-    this.token,
     this.onMapTap,
     this.onMapReady,
     this.onMapInteraction,
   });
 
-  final MapController controller;
+  final RidonsMapController controller;
   final HomeMapViewModel viewModel;
+  final bool routeAnimationEnabled;
+  final gmaps.BitmapDescriptor? pickerMarkerIcon;
+  final gmaps.BitmapDescriptor? passengerMarkerIcon;
+  final gmaps.BitmapDescriptor? driverMarkerIcon;
+  final gmaps.BitmapDescriptor? assignedDriverMarkerIcon;
+  final gmaps.BitmapDescriptor? pickupMarkerIcon;
+  final gmaps.BitmapDescriptor? dropoffMarkerIcon;
+  final Map<String, gmaps.BitmapDescriptor> etaMarkerIcons;
+  final int previewedRouteIndex;
+  final ValueChanged<int> onRoutePreview;
   final double sheetFraction;
   final bool followLocation;
   final Stream<double> deviceHeadingStream;
   final Widget topTrailingControl;
   final VoidCallback? onRecenter;
-  final SessionUser? user;
-  final String? token;
   final VoidCallback? onMapTap;
   final VoidCallback? onMapReady;
   final VoidCallback? onMapInteraction;
@@ -606,22 +818,29 @@ class _PassengerMap extends StatelessWidget {
   Widget build(BuildContext context) {
     final pickup = viewModel.pickup;
     final dropoff = viewModel.dropoff;
+    final isPlanningRoute =
+        viewModel.stage == RideStage.route ||
+        viewModel.stage == RideStage.preview ||
+        viewModel.stage == RideStage.estimate;
     final candidate = viewModel.pickCandidate;
     final you = viewModel.userPoint;
     final showPickupPin =
         pickup != null &&
+        !(viewModel.stage == RideStage.pickOnMap &&
+            viewModel.activeField == LocationField.pickup) &&
         !viewModel.pickupIsUser &&
         (you == null ||
             pickup.latitude != you.latitude ||
             pickup.longitude != you.longitude);
     final showDrivers = viewModel.nearbyDrivers.isNotEmpty;
-    final etaMid = RoutingService.midpointAlong(viewModel.routePoints);
     final routeHasPoints =
         viewModel.routePoints.length >= 2 &&
         viewModel.stage != RideStage.pickOnMap;
     final destinationCoord = routeHasPoints
         ? viewModel.routePoints.last
-        : (dropoff != null ? LatLng(dropoff.latitude, dropoff.longitude) : null);
+        : (dropoff != null
+              ? LatLng(dropoff.latitude, dropoff.longitude)
+              : null);
     final pickupCoord = routeHasPoints
         ? viewModel.routePoints.first
         : (pickup != null ? LatLng(pickup.latitude, pickup.longitude) : null);
@@ -629,12 +848,35 @@ class _PassengerMap extends StatelessWidget {
         viewModel.stage == RideStage.matched &&
         !viewModel.isInProgress &&
         viewModel.driverTrackPoints.length >= 2;
+    final routePaths = [
+      viewModel.routePoints,
+      ...viewModel.routeAlternatives.map((route) => route.points),
+    ];
+    final activeRouteIndex = previewedRouteIndex.clamp(
+      0,
+      routePaths.length - 1,
+    ).toInt();
+    final activeEtaPosition = routeHasPoints
+        ? RoutingService.distinctRouteLabelPoint(
+            routePaths,
+            activeRouteIndex,
+          )
+        : null;
+    final isRoutePreviewStage =
+        viewModel.stage == RideStage.route ||
+        viewModel.stage == RideStage.preview ||
+        viewModel.stage == RideStage.estimate;
 
     return RidonsMapView(
       controller: controller,
       center: viewModel.mapCenter,
       initialZoom: 15.4,
       followLocation: followLocation,
+      // Keep pickup and route planning flat/north-up. Enable camera orientation
+      // controls only once a driver has matched this passenger.
+      allowHeadingFollow: viewModel.stage == RideStage.matched,
+      allowTilt: viewModel.stage == RideStage.matched,
+      routeAnimationEnabled: routeAnimationEnabled || !isPlanningRoute,
       followPoint: you,
       bottomControlsOffset: _mapControlBottom(context, sheetFraction),
       topTrailingControl: topTrailingControl,
@@ -644,269 +886,171 @@ class _PassengerMap extends StatelessWidget {
       onMapInteraction: () {
         onMapInteraction?.call();
       },
+      onCameraIdle: viewModel.updateMapViewportCenter,
       onTap: (point) {
         if (viewModel.stage == RideStage.pickOnMap) {
-          // Place the pin exactly where the passenger taps. Panning only
-          // moves the map; it must not silently change the selected location.
-          viewModel.pickOnMap(point);
+          // Tapping the map drops the native draggable pin at that coordinate.
+          unawaited(viewModel.pickOnMap(point));
           return;
         }
         onMapTap?.call();
       },
-      layers: [
+      circles: {
         if (you != null && viewModel.hasGpsFix)
-          CircleLayer(
-            circles: [
-              CircleMarker(
-                point: you,
-                radius: viewModel.gpsAccuracyMeters,
-                useRadiusInMeter: true,
-                color: const Color(0x184285F4),
-                borderColor: const Color(0x554285F4),
-                borderStrokeWidth: 1,
-              ),
-            ],
+          gmaps.Circle(
+            circleId: const gmaps.CircleId('gps-accuracy'),
+            center: toGoogleLatLng(you),
+            radius: viewModel.gpsAccuracyMeters,
+            fillColor: const Color(0x184285F4),
+            strokeColor: const Color(0x554285F4),
+            strokeWidth: 1,
           ),
+      },
+      polylines: {
         if (viewModel.routePoints.length >= 2 &&
-            viewModel.stage != RideStage.pickOnMap)
-          PolylineLayer(
-            polylines: [
-              for (final alt in viewModel.routeAlternatives)
-                if (alt.points.length >= 2)
-                  Polyline(
-                    points: alt.points,
-                    color: RidonsColors.primary.withValues(alpha: 0.35),
-                    strokeWidth: 4,
-                  ),
-              Polyline(
-                points: viewModel.routePoints,
-                color: showDriverTrack
-                    ? (Theme.of(context).brightness == Brightness.dark
-                          ? const Color(0x88FFFFFF)
-                          : const Color(0x66515A6B))
-                    : RidonsColors.primary,
-                strokeWidth: 5,
+            viewModel.stage != RideStage.pickOnMap) ...[
+          for (
+            var index = 0;
+            index < viewModel.routeAlternatives.length;
+            index++
+          )
+            if (viewModel.routeAlternatives[index].points.length >= 2)
+              gmaps.Polyline(
+                polylineId: gmaps.PolylineId('alternative-route-$index'),
+                points: viewModel.routeAlternatives[index].points
+                    .map(toGoogleLatLng)
+                    .toList(),
+                color: RidonsColors.primary.withValues(alpha: 0.35),
+                width: 4,
+                consumeTapEvents: isRoutePreviewStage,
+                onTap: isRoutePreviewStage
+                    ? () => onRoutePreview(index + 1)
+                    : null,
               ),
-              if (showDriverTrack)
-                Polyline(
-                  points: viewModel.driverTrackPoints,
-                  color: RidonsColors.primary,
-                  strokeWidth: 5,
-                ),
-            ],
+          gmaps.Polyline(
+            polylineId: const gmaps.PolylineId('passenger-route'),
+            points: viewModel.routePoints.map(toGoogleLatLng).toList(),
+            color: showDriverTrack
+                ? (Theme.of(context).brightness == Brightness.dark
+                      ? const Color(0x88FFFFFF)
+                      : const Color(0x66515A6B))
+                : RidonsColors.primary,
+            width: 5,
+            consumeTapEvents: isRoutePreviewStage,
+            onTap: isRoutePreviewStage ? () => onRoutePreview(0) : null,
           ),
-        MarkerLayer(
-          markers: [
-            if (showDrivers)
-              for (final driver in viewModel.nearbyDrivers)
-                Marker(
-                  point: driver.point,
-                  // Keep a comfortable hit target while keeping the visual
-                  // avatar proportional to the map scale.
-                  width: 44,
-                  height: 44,
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => showMapMarkerInfoSheet(
-                      context,
-                      title: 'driver',
-                      subtitle: driver.id,
-                      details: {
-                        'status': 'online'.tr(),
-                        'speed': '${driver.speedKmh.toStringAsFixed(1)} km/h',
-                        'heading': '${driver.headingDeg.toStringAsFixed(0)}°',
-                      },
-                    ),
-                    child: Center(
-                      child: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: _DriverMapMarker(
-                          assigned: driver.id == viewModel.focusedDriverId,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            if (showPickupPin)
-              _pinMarker(
-                pickup,
-                Theme.of(context).brightness == Brightness.dark
-                    ? Colors.white
-                    : RidonsColors.primary,
-                coordinate: pickupCoord,
-              ),
-            if (dropoff != null)
-              _pinMarker(
-                dropoff,
-                RidonsColors.primary,
-                coordinate: destinationCoord,
-              ),
-            if (candidate != null)
-              _pinMarker(candidate, RidonsColors.primary),
-            for (var index = 0;
-                index < viewModel.routeAlternatives.length;
-                index++)
-              if (viewModel.routeAlternatives[index].points.length >= 2)
-                Marker(
-                  point:
-                      viewModel.routeAlternatives[index].midpoint ??
-                      viewModel.routeAlternatives[index].points.first,
-                  width: 116,
-                  height: 34,
-                  alignment: Alignment.center,
-                  child: IgnorePointer(
-                    child: RouteEtaMapBadge(
-                      key: ValueKey('alternative-route-badge-$index'),
-                      durationMin:
-                          viewModel.routeAlternatives[index].durationMin,
-                      distanceKm:
-                          viewModel.routeAlternatives[index].distanceKm,
-                      isAlternative: true,
-                    ),
-                  ),
-                ),
-            if (etaMid != null)
-              Marker(
-                point: etaMid,
-                width: 116,
-                height: 34,
-                alignment: Alignment.center,
-                child: IgnorePointer(
-                  child: RouteEtaMapBadge(
-                    key: const ValueKey('primary-route-badge'),
-                    durationMin: viewModel.tripDurationMin,
-                    distanceKm: viewModel.tripKm,
-                    isLoading:
-                        viewModel.loadingRoute &&
-                        viewModel.tripDurationMin < 1,
-                  ),
-                ),
-              ),
-          ],
-        ),
-        if (you != null)
-          RidonsAnimatedMarker(
-            point: you,
-            child: _youMarkerChild(
-              user: user,
-              token: token,
+          if (showDriverTrack)
+            gmaps.Polyline(
+              polylineId: const gmaps.PolylineId('driver-track'),
+              points: viewModel.driverTrackPoints.map(toGoogleLatLng).toList(),
+              color: RidonsColors.primary,
+              width: 5,
+            ),
+        ],
+      },
+      markers: {
+        if (routeHasPoints && viewModel.stage != RideStage.pickOnMap) ...[
+          if (etaMarkerIcons['route-eta-$activeRouteIndex'] != null &&
+              activeEtaPosition != null)
+            gmaps.Marker(
+              markerId: const gmaps.MarkerId('route-eta-active'),
+              position: toGoogleLatLng(activeEtaPosition),
+              icon: etaMarkerIcons['route-eta-$activeRouteIndex']!,
+              // The bubble tail is the geographic anchor, so the route line
+              // meets its tip while the label itself floats clear of the road.
+              anchor: const Offset(0.18, 1),
+              zIndexInt: 20,
+              flat: false,
+              consumeTapEvents: true,
+              onTap: () => onRoutePreview(activeRouteIndex),
+            ),
+        ],
+        if (you != null &&
+            viewModel.stage != RideStage.pickOnMap &&
+            passengerMarkerIcon != null)
+          gmaps.Marker(
+            markerId: const gmaps.MarkerId('passenger-location'),
+            position: toGoogleLatLng(you),
+            icon: passengerMarkerIcon!,
+            // The passenger glyph is a centered dot, not a pin with a bottom tip.
+            anchor: const Offset(0.5, 0.5),
+            consumeTapEvents: true,
+            onTap: () => showMapMarkerInfoSheet(
+              context,
+              title: 'your_location',
+              details: {
+                'status': 'active'.tr(),
+                'coordinates':
+                    '${you.latitude.toStringAsFixed(5)}, ${you.longitude.toStringAsFixed(5)}',
+              },
+            ),
+          ),
+        if (showDrivers && driverMarkerIcon != null)
+          for (final driver in viewModel.nearbyDrivers)
+            gmaps.Marker(
+              markerId: gmaps.MarkerId('nearby-driver-${driver.id}'),
+              position: toGoogleLatLng(driver.point),
+              anchor: const Offset(0.5, 0.5),
+              icon: driver.id == viewModel.focusedDriverId
+                  ? (assignedDriverMarkerIcon ?? driverMarkerIcon!)
+                  : driverMarkerIcon!,
+              consumeTapEvents: true,
               onTap: () => showMapMarkerInfoSheet(
                 context,
-                title: 'your_location',
+                title: 'driver',
+                subtitle: driver.id,
                 details: {
-                  'status': 'active'.tr(),
-                  'coordinates':
-                      '${you.latitude.toStringAsFixed(5)}, ${you.longitude.toStringAsFixed(5)}',
+                  'status': 'online'.tr(),
+                  'speed': '${driver.speedKmh.toStringAsFixed(1)} km/h',
+                  'heading': '${driver.headingDeg.toStringAsFixed(0)}°',
                 },
               ),
             ),
+        if (showPickupPin && pickupCoord != null && pickupMarkerIcon != null)
+          gmaps.Marker(
+            markerId: const gmaps.MarkerId('pickup-location'),
+            position: toGoogleLatLng(pickupCoord),
+            icon: pickupMarkerIcon!,
           ),
-      ],
-    );
-  }
-
-  Widget _youMarkerChild({
-    SessionUser? user,
-    String? token,
-    VoidCallback? onTap,
-  }) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Center(
-        child: DecoratedBox(
-          decoration: const BoxDecoration(
-            shape: BoxShape.circle,
-            boxShadow: [
-              BoxShadow(
-                color: Color(0x66000000),
-                blurRadius: 5,
-                offset: Offset(0, 1),
-              ),
-            ],
+        if (dropoff != null &&
+            destinationCoord != null &&
+            dropoffMarkerIcon != null &&
+            !(viewModel.stage == RideStage.pickOnMap &&
+                viewModel.activeField == LocationField.dropoff))
+          gmaps.Marker(
+            markerId: const gmaps.MarkerId('dropoff-location'),
+            position: toGoogleLatLng(destinationCoord),
+            icon: dropoffMarkerIcon!,
           ),
-          child: SizedBox(
-            width: 20,
-            height: 20,
-            child: Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 2),
-              ),
-              child: ClipOval(
-                child: user != null && user.hasChosenAvatar
-                    ? PassengerAvatar(user: user, radius: 9, token: token)
-                    : const ColoredBox(
-                        color: Color(0xFF4285F4),
-                        child: Icon(
-                          Icons.person_rounded,
-                          color: Colors.white,
-                          size: 12,
-                        ),
-                      ),
-              ),
+        if (candidate != null &&
+            viewModel.stage != RideStage.pickOnMap &&
+            dropoffMarkerIcon != null)
+          gmaps.Marker(
+            markerId: const gmaps.MarkerId('pickup-candidate'),
+            position: gmaps.LatLng(candidate.latitude, candidate.longitude),
+            icon: dropoffMarkerIcon!,
+          ),
+        if (viewModel.stage == RideStage.pickOnMap && pickerMarkerIcon != null)
+          gmaps.Marker(
+            // Reuse the endpoint marker identity while replacing its position,
+            // rather than adding a separate picker marker beside the old pin.
+            markerId: gmaps.MarkerId(
+              viewModel.activeField == LocationField.pickup
+                  ? 'pickup-location'
+                  : 'dropoff-location',
+            ),
+            position: candidate == null
+                ? toGoogleLatLng(viewModel.mapCenter)
+                : gmaps.LatLng(candidate.latitude, candidate.longitude),
+            icon: pickerMarkerIcon!,
+            draggable: true,
+            zIndexInt: 100,
+            anchor: const Offset(0.5, 0.98),
+            onDragEnd: (point) => unawaited(
+              viewModel.pickOnMap(LatLng(point.latitude, point.longitude)),
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Marker _pinMarker(
-    GeoPlace place,
-    Color color, {
-    LatLng? coordinate,
-  }) {
-    return Marker(
-      point: coordinate ?? LatLng(place.latitude, place.longitude),
-      width: 40,
-      height: 40,
-      // In flutter_map, Alignment.topCenter places the marker widget ABOVE the
-      // coordinate, so its bottom edge (the pin tip) is anchored directly to the point.
-      alignment: Alignment.topCenter,
-      child: SizedBox(
-        width: 40,
-        height: 40,
-        child: Stack(
-          clipBehavior: Clip.none,
-          alignment: Alignment.bottomCenter,
-          children: [
-            Positioned(
-              // Material location glyph has ~3px padding below its painted tip.
-              // Shift it down so the tip touches the exact coordinate.
-              bottom: -3,
-              child: Icon(Icons.location_on, color: color, size: 40),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DriverMapMarker extends StatelessWidget {
-  const _DriverMapMarker({required this.assigned});
-
-  final bool assigned;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: assigned ? RidonsColors.primary : RidonsColors.primary,
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: assigned ? RidonsColors.accent : Colors.white,
-          width: assigned ? 1.5 : 1,
-        ),
-        boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 4)],
-      ),
-      child: Icon(
-        Icons.two_wheeler,
-        color: Colors.white,
-        size: assigned ? 12 : 10,
-      ),
+      },
     );
   }
 }

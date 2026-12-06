@@ -16,6 +16,9 @@ import '../view_models/home_map_view_model.dart';
 import '../../../../domain/models/app_role.dart';
 import '../../../core/widgets/active_campaign_banner.dart';
 
+String _placeLabel(String value, String fallbackKey) =>
+    value.isEmpty || value == fallbackKey ? fallbackKey.tr() : value;
+
 class RideFlowPanel extends StatelessWidget {
   const RideFlowPanel({
     super.key,
@@ -107,7 +110,7 @@ class RouteHeaderChip extends StatelessWidget {
                       children: [
                         Flexible(
                           child: Text(
-                            viewModel.pickupLabel.tr(),
+                            _placeLabel(viewModel.pickupLabel, 'my_location'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
@@ -127,7 +130,10 @@ class RouteHeaderChip extends StatelessWidget {
                         ),
                         Flexible(
                           child: Text(
-                            viewModel.dropoffLabel.tr(),
+                            _placeLabel(
+                              viewModel.dropoffLabel,
+                              'choose_dropoff_location',
+                            ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -519,6 +525,8 @@ class _SearchSheetState extends State<_SearchSheet> {
                                 Icon(
                                   viewModel.showingRecentDestinations
                                       ? Icons.history_rounded
+                                      : viewModel.placeSearchFailed
+                                      ? Icons.wifi_off_rounded
                                       : Icons.search_off_rounded,
                                   size: 38,
                                   color: context.ridonsMuted,
@@ -527,6 +535,8 @@ class _SearchSheetState extends State<_SearchSheet> {
                                 Text(
                                   viewModel.showingRecentDestinations
                                       ? 'recent_destinations_empty'.tr()
+                                      : viewModel.placeSearchFailed
+                                      ? 'place_search_failed'.tr()
                                       : 'no_places_match'.tr(),
                                   textAlign: TextAlign.center,
                                   style: Theme.of(context).textTheme.bodyMedium
@@ -539,6 +549,14 @@ class _SearchSheetState extends State<_SearchSheet> {
                                     textAlign: TextAlign.center,
                                     style: Theme.of(context).textTheme.bodySmall
                                         ?.copyWith(color: context.ridonsMuted),
+                                  ),
+                                ],
+                                if (viewModel.placeSearchFailed) ...[
+                                  const SizedBox(height: 8),
+                                  TextButton.icon(
+                                    onPressed: viewModel.retryPlaceSearch,
+                                    icon: const Icon(Icons.refresh_rounded),
+                                    label: Text('retry'.tr()),
                                   ),
                                 ],
                               ],
@@ -624,7 +642,9 @@ class _MapPickSheet extends StatelessWidget {
               ],
               Expanded(
                 child: Text(
-                  (candidate?.name ?? 'tap_map_drop_pin').tr(),
+                  candidate == null
+                      ? 'tap_map_drop_pin'.tr()
+                      : candidate.name,
                   style: TextStyle(color: context.ridonsMuted, fontSize: 13),
                 ),
               ),
@@ -685,51 +705,6 @@ class _EstimateSheet extends StatelessWidget {
                 : 'market_fair_price'.tr(),
             style: TextStyle(color: context.ridonsMuted, fontSize: 11),
           ),
-          if (viewModel.fareEstimate?.isProvisional == true) ...[
-            const SizedBox(height: 8),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: context.ridonsMuted.withValues(alpha: 0.10),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.cloud_off, size: 16, color: context.ridonsMuted),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'offline_fare_estimate'.tr(
-                          namedArgs: {
-                            'updatedAt': DateFormat.yMMMd().add_jm().format(
-                              (viewModel
-                                          .fareEstimate!
-                                          .pricingConfig!
-                                          .lastSyncedAt ??
-                                      viewModel
-                                          .fareEstimate!
-                                          .pricingConfig!
-                                          .updatedAt)
-                                  .toLocal(),
-                            ),
-                          },
-                        ),
-                        style: TextStyle(
-                          color: context.ridonsMuted,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
           const SizedBox(height: 10),
           RidonsPriceAdjuster(
             amountRwf: viewModel.offeredPrice,
@@ -925,7 +900,7 @@ class _AnimatedBidListState extends State<_AnimatedBidList> {
       padding: EdgeInsets.zero,
       physics: const NeverScrollableScrollPhysics(),
       itemCount: bids.length,
-      separatorBuilder: (_, __) =>
+      separatorBuilder: (_, _) =>
           Divider(height: 1, color: context.ridonsLine),
       itemBuilder: (context, index) {
         final bid = bids[index];
@@ -994,7 +969,7 @@ class _CountdownBarState extends State<_CountdownBar>
       height: 3,
       child: AnimatedBuilder(
         animation: _ctrl,
-        builder: (_, __) => FractionallySizedBox(
+        builder: (_, _) => FractionallySizedBox(
           alignment: Alignment.centerLeft,
           widthFactor: _ctrl.value,
           child: DecoratedBox(
@@ -1171,8 +1146,8 @@ class _BidTileState extends State<_BidTile>
   }
 }
 
-class _CounterOffersPanel extends StatelessWidget {
-  const _CounterOffersPanel({required this.viewModel});
+class CounterOffersPanel extends StatelessWidget {
+  const CounterOffersPanel({required this.viewModel});
 
   final HomeMapViewModel viewModel;
 
@@ -1479,7 +1454,6 @@ class _MatchedSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final driver = viewModel.matchedDriver;
-    final isArrived = viewModel.liveRideStatus == 'arrived';
     final isInProgress = viewModel.liveRideStatus == 'in_progress';
     // Show destination name as title during trip, translated key otherwise.
     final destLabel = viewModel.tripDestinationLabel;
@@ -1581,40 +1555,6 @@ class _MatchedSheet extends StatelessWidget {
             child: _RouteSummary(viewModel: viewModel),
           ),
           const SizedBox(height: 12),
-          // Driver arrived banner — prompt passenger
-          if (isArrived) ...[
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: RidonsColors.primarySoft,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: RidonsColors.primary.withValues(alpha: 0.3),
-                ),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.location_on,
-                    color: RidonsColors.primary,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'driver_has_arrived'.tr(),
-                      style: const TextStyle(
-                        color: RidonsColors.primary,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
           // Call driver + Cancel ride on same row
           Row(
             children: [
@@ -1624,45 +1564,59 @@ class _MatchedSheet extends StatelessWidget {
                       ? null
                       : () => _callDriver(context, viewModel.driverPhone),
                   icon: const Icon(Icons.call_outlined, size: 16),
-                  label: Text('call_driver'.tr()),
+                  label: Text(
+                    'call_driver'.tr(),
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(44),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: OutlinedButton.icon(
+                child: ElevatedButton.icon(
                   onPressed: () =>
                       _requestPassengerCancellation(context, viewModel),
                   icon: const Icon(Icons.close_rounded, size: 16),
-                  label: Text('cancel_ride'.tr()),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: RidonsColors.primary,
-                    side: const BorderSide(color: RidonsColors.primary),
+                  label: Text(
+                    'cancel_ride'.tr(),
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: RidonsColors.primary,
+                    foregroundColor: Colors.white,
                     minimumSize: const Size.fromHeight(44),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    elevation: 0,
                   ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 8),
-          // Send SOS — filled red
+          // Keep SOS accessible, but reserve the filled primary style for cancel.
           SizedBox(
             width: double.infinity,
-            child: ElevatedButton.icon(
+            child: OutlinedButton.icon(
               onPressed: viewModel.sosBusy
                   ? null
                   : () => _confirmSos(context, viewModel),
               icon: const Icon(Icons.warning_amber_rounded, size: 18),
               label: Text(
                 viewModel.sosBusy ? 'sending_sos'.tr() : 'send_sos'.tr(),
+                maxLines: 2,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
               ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: RidonsColors.primary,
-                foregroundColor: Colors.white,
+              style: OutlinedButton.styleFrom(
                 minimumSize: const Size.fromHeight(48),
-                elevation: 0,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
               ),
             ),
           ),
@@ -1832,7 +1786,7 @@ class _TripReceiptCard extends StatelessWidget {
                 TextSpan(
                   children: [
                     TextSpan(
-                      text: viewModel.pickupLabel.tr(),
+                      text: _placeLabel(viewModel.pickupLabel, 'my_location'),
                       style: const TextStyle(
                         color: RidonsColors.primary,
                         fontWeight: FontWeight.w700,
@@ -1848,7 +1802,10 @@ class _TripReceiptCard extends StatelessWidget {
                       ),
                     ),
                     TextSpan(
-                      text: viewModel.dropoffLabel.tr(),
+                      text: _placeLabel(
+                        viewModel.dropoffLabel,
+                        'choose_dropoff_location',
+                      ),
                       style: TextStyle(
                         color: ink,
                         fontWeight: FontWeight.w700,

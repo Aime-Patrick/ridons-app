@@ -12,6 +12,7 @@ class CameraWordmark extends StatefulWidget {
     this.width = 150,
     this.initialZoom = 3.2,
     this.duration = const Duration(milliseconds: 900),
+    this.onCompleted,
   });
 
   /// Final width of the complete wordmark.
@@ -21,6 +22,7 @@ class CameraWordmark extends StatefulWidget {
   final double initialZoom;
 
   final Duration duration;
+  final VoidCallback? onCompleted;
 
   @override
   State<CameraWordmark> createState() => _CameraWordmarkState();
@@ -31,7 +33,25 @@ class _CameraWordmarkState extends State<CameraWordmark>
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: widget.duration,
-  )..forward();
+  )..addStatusListener((status) {
+      if (status == AnimationStatus.completed) widget.onCompleted?.call();
+    });
+  bool _animationStarted = false;
+
+  void _startAnimation() {
+    if (_animationStarted) return;
+    _animationStarted = true;
+    final reduceMotion = MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (reduceMotion) {
+        _controller.value = 1;
+        widget.onCompleted?.call();
+      } else {
+        _controller.forward();
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -59,6 +79,7 @@ class _CameraWordmarkState extends State<CameraWordmark>
               height: finalHeight,
               viewportHeight: viewportHeight,
               initialZoom: widget.initialZoom,
+              onImageReady: _startAnimation,
             );
           },
         ),
@@ -74,6 +95,7 @@ class _CameraWordmarkFrame extends StatelessWidget {
     required this.height,
     required this.viewportHeight,
     required this.initialZoom,
+    required this.onImageReady,
   });
 
   final double progress;
@@ -81,6 +103,7 @@ class _CameraWordmarkFrame extends StatelessWidget {
   final double height;
   final double viewportHeight;
   final double initialZoom;
+  final VoidCallback onImageReady;
 
   @override
   Widget build(BuildContext context) {
@@ -122,6 +145,14 @@ class _CameraWordmarkFrame extends StatelessWidget {
                     child: SvgPicture.asset(
                       'assets/brand/logo_full.svg',
                       fit: BoxFit.fill,
+                      imageBuilder: (context, child) {
+                        onImageReady();
+                        return child;
+                      },
+                      errorBuilder: (context, error, stackTrace) {
+                        onImageReady();
+                        return const SizedBox.shrink();
+                      },
                     ),
                   ),
                 ],

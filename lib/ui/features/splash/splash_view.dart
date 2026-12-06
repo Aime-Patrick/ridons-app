@@ -21,12 +21,27 @@ class SplashView extends ConsumerStatefulWidget {
 class _SplashViewState extends ConsumerState<SplashView> {
   Timer? _leaveTimer;
   bool _leaving = false;
+  bool _minimumTimeElapsed = false;
+  bool _wordmarkAnimationCompleted = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(ref.read(phoneCountriesProvider).syncOnStartup());
-    _leaveTimer = Timer(const Duration(milliseconds: 1550), _leave);
+    _leaveTimer = Timer(const Duration(milliseconds: 1550), () {
+      _minimumTimeElapsed = true;
+      _leaveWhenReady();
+    });
+  }
+
+  void _onWordmarkAnimationCompleted() {
+    _wordmarkAnimationCompleted = true;
+    _leaveWhenReady();
+  }
+
+  void _leaveWhenReady() {
+    if (!_minimumTimeElapsed || !_wordmarkAnimationCompleted) return;
+    unawaited(_leave());
   }
 
   Future<void> _leave() async {
@@ -64,10 +79,11 @@ class _SplashViewState extends ConsumerState<SplashView> {
     return Scaffold(
       body: RidonsSplashBackground(
         child: Center(
-          child: const CameraWordmark(
+          child: CameraWordmark(
             width: 220,
             initialZoom: 3.2,
             duration: Duration(milliseconds: 1100),
+            onCompleted: _onWordmarkAnimationCompleted,
           ),
         ),
       ),

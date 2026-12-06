@@ -3,14 +3,14 @@ import 'dart:ui' as ui;
 
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../../data/services/routing_service.dart';
 import '../../../domain/models/geo_place.dart';
 import '../../core/theme/ridons_colors.dart';
-import '../../core/widgets/ridons_tile_layer.dart';
+import '../../core/widgets/ridons_map_view.dart';
 import '../../core/widgets/ridons_route_endpoints.dart';
 import '../../core/widgets/ridons_modal_sheet_content.dart';
 import '../../core/providers/session_providers.dart';
@@ -783,7 +783,7 @@ class _TripMapSnapshot extends StatefulWidget {
 }
 
 class _TripMapSnapshotState extends State<_TripMapSnapshot> {
-  final MapController _controller = MapController();
+  final RidonsMapController _controller = RidonsMapController();
   late final Future<List<LatLng>> _routeFuture;
   var _didFitRoute = false;
 
@@ -794,21 +794,27 @@ class _TripMapSnapshotState extends State<_TripMapSnapshot> {
   }
 
   Future<List<LatLng>> _loadRoute() async {
-    final result = await RoutingService().route(
-      GeoPlace(
-        name: 'Pickup',
-        latitude: widget.pickup.latitude,
-        longitude: widget.pickup.longitude,
-      ),
-      GeoPlace(
-        name: 'Dropoff',
-        latitude: widget.dropoff.latitude,
-        longitude: widget.dropoff.longitude,
-      ),
-      alternatives: false,
-    );
+    late final RouteResult result;
+    try {
+      result = await RoutingService().route(
+        GeoPlace(
+          name: 'Pickup',
+          latitude: widget.pickup.latitude,
+          longitude: widget.pickup.longitude,
+        ),
+        GeoPlace(
+          name: 'Dropoff',
+          latitude: widget.dropoff.latitude,
+          longitude: widget.dropoff.longitude,
+        ),
+        alternatives: false,
+      );
+    } catch (_) {
+      return const [];
+    }
     // Do not draw a fake straight line when the road router is unavailable.
-    if (!result.method.startsWith('osrm_') || result.points.length < 2) {
+    if (!result.method.startsWith('google_routes_') ||
+        result.points.length < 2) {
       return const [];
     }
     return result.points;
@@ -827,12 +833,7 @@ class _TripMapSnapshotState extends State<_TripMapSnapshot> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       try {
-        _controller.fitCamera(
-          CameraFit.bounds(
-            bounds: LatLngBounds.fromPoints(route),
-            padding: const EdgeInsets.all(24),
-          ),
-        );
+        _controller.fitPoints(route, const EdgeInsets.all(24));
       } catch (_) {}
     });
   }
@@ -848,58 +849,42 @@ class _TripMapSnapshotState extends State<_TripMapSnapshot> {
             ? (RoutingService.midpointAlong(route) ?? _fallbackCenter())
             : _fallbackCenter();
         return IgnorePointer(
-          child: FlutterMap(
-            mapController: _controller,
-            options: MapOptions(
-              initialCenter: center,
-              initialZoom: 13.2,
-              interactionOptions: const InteractionOptions(
-                flags: InteractiveFlag.none,
-              ),
-            ),
-            children: [
-              ...RidonsMapTiles.layers(context),
-              if (route.length >= 2)
-                PolylineLayer(
-                  polylines: [
-                    Polyline(
-                      points: route,
+          child: RidonsMapView(
+            controller: _controller,
+            center: center,
+            initialZoom: 13.2,
+            polylines: route.length >= 2
+                ? {
+                    gmaps.Polyline(
+                      polylineId: const gmaps.PolylineId('activity-route'),
+                      points: route.map(toGoogleLatLng).toList(),
                       color: RidonsColors.primary,
-                      strokeWidth: 4,
+                      width: 4,
                     ),
-                  ],
+                  }
+                : const {},
+            markers: {
+              gmaps.Marker(
+                markerId: const gmaps.MarkerId('activity-pickup'),
+                position: toGoogleLatLng(
+                  route.length >= 2 ? route.first : widget.pickup,
                 ),
-              MarkerLayer(
-                markers: [
-                  Marker(
-                    point: route.length >= 2 ? route.first : widget.pickup,
-                    width: 18,
-                    height: 18,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).brightness == Brightness.dark
-                            ? Colors.white
-                            : RidonsColors.primary,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 2),
-                      ),
-                    ),
-                  ),
-                  Marker(
-                    point: route.length >= 2 ? route.last : widget.dropoff,
-                    width: 18,
-                    height: 18,
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: RidonsColors.primary,
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 2),
-                      ),
-                    ),
-                  ),
-                ],
+                icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(
+                  Theme.of(context).brightness == Brightness.dark
+                      ? gmaps.BitmapDescriptor.hueAzure
+                      : gmaps.BitmapDescriptor.hueRed,
+                ),
               ),
-            ],
+              gmaps.Marker(
+                markerId: const gmaps.MarkerId('activity-dropoff'),
+                position: toGoogleLatLng(
+                  route.length >= 2 ? route.last : widget.dropoff,
+                ),
+                icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(
+                  gmaps.BitmapDescriptor.hueRed,
+                ),
+              ),
+            },
           ),
         );
       },

@@ -14,6 +14,7 @@ class RidonsButton extends StatelessWidget {
     this.variant = RidonsButtonVariant.primary,
     this.isLoading = false,
     this.leading,
+    this.wrapLabel = false,
   });
 
   final String label;
@@ -21,6 +22,7 @@ class RidonsButton extends StatelessWidget {
   final RidonsButtonVariant variant;
   final bool isLoading;
   final Widget? leading;
+  final bool wrapLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -40,7 +42,15 @@ class RidonsButton extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (leading != null) ...[leading!, const SizedBox(width: 10)],
-              Text(label.tr()),
+              Flexible(
+                child: Text(
+                  label.tr(),
+                  maxLines: wrapLabel ? 2 : 1,
+                  softWrap: wrapLabel,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ),
             ],
           );
 

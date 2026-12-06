@@ -26,16 +26,7 @@ class PricingRepository {
         routeDurationMin: routeDurationMin > 0 ? routeDurationMin : null,
         vehicleType: vehicleType,
       );
-      final pricingConfig = estimate.pricingConfig;
-      if (pricingConfig != null) {
-        try {
-          await prefs.saveOfflineFarePricing(
-            pricingConfig.copyWith(lastSyncedAt: DateTime.now().toUtc()),
-          );
-        } catch (_) {
-          // A local cache failure must not discard a valid server quote.
-        }
-      }
+      await cacheAuthoritativeEstimate(estimate);
       return estimate;
     } on DioException catch (error) {
       final status = error.response?.statusCode;
@@ -56,6 +47,19 @@ class PricingRepository {
         roadDistanceKm: roadDistanceKm,
         routeDurationMin: routeDurationMin,
       );
+    }
+  }
+
+  /// Stores the server's latest pricing rules for later offline estimates.
+  Future<void> cacheAuthoritativeEstimate(FareEstimate estimate) async {
+    final pricingConfig = estimate.pricingConfig;
+    if (pricingConfig == null) return;
+    try {
+      await prefs.saveOfflineFarePricing(
+        pricingConfig.copyWith(lastSyncedAt: DateTime.now().toUtc()),
+      );
+    } catch (_) {
+      // A local cache failure must not discard a valid server quote.
     }
   }
 

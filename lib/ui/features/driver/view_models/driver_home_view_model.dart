@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../../../../data/config/api_errors.dart';
 import '../../../../data/repositories/auth_repository.dart';
 import '../../../../data/services/geo_api.dart';
 import '../../../../data/services/location_service.dart';
@@ -21,6 +23,7 @@ import '../../../../domain/models/session_user.dart';
 enum DriverStage { home, locked, arrived, driving }
 
 const _pickupArrivalRadiusM = 30.0;
+const _autoArrivalRetryCooldown = Duration(seconds: 15);
 const _journeyStartSpeedKmh = 5.0;
 const _routeDeviationThresholdM = 80.0;
 const _routeRefreshCooldown = Duration(seconds: 10);
@@ -102,11 +105,13 @@ class DriverHomeViewModel extends ChangeNotifier {
   DateTime? _lastRouteRefreshAt;
   DateTime? _lastPassengerRouteRefreshAt;
   DateTime? _lastEtaRefreshAt;
+  DateTime? _lastAutoArrivalAttemptAt;
   int _routeRequestGeneration = 0;
   StreamSubscription<Position>? _gps;
   StreamSubscription<RealtimeMessage>? _ws;
   StreamSubscription<void>? _realtimeConnected;
   bool _assignmentSyncBusy = false;
+  bool _disposed = false;
 
   bool get onTrip => stage != DriverStage.home;
 
@@ -120,6 +125,7 @@ class DriverHomeViewModel extends ChangeNotifier {
       FarePolicy.normalize(localFares[offer.requestId] ?? offer.offeredPrice);
 
   Future<void> bootstrap() async {
+    if (_disposed) return;
     _lastVerificationStatus = user.verificationStatus;
     unawaited(_refreshVerificationStatus());
     _verificationStatusTimer = Timer.periodic(
@@ -127,17 +133,23 @@ class DriverHomeViewModel extends ChangeNotifier {
       (_) => unawaited(_refreshVerificationStatus()),
     );
     await _location.ensureLocationPermission();
+    if (_disposed) return;
     _fix =
         await _location.freshPosition() ?? await _location.lastKnownPosition();
+    if (_disposed) return;
     if (_fix != null) {
       driverPoint = LatLng(_fix!.latitude, _fix!.longitude);
     }
     stats = await _trips.stats();
+    if (_disposed) return;
     quests = await _trips.quests();
+    if (_disposed) return;
     final active = await _trips.activeRide();
+    if (_disposed) return;
     if (active != null && active.rideId.isNotEmpty) {
       await _enterRide(active);
     }
+    if (_disposed) return;
     _ws = _realtime.messages.listen(_onRealtime);
     _realtimeConnected = _realtime.connected.listen((_) {
       if (!onTrip) unawaited(_restoreActiveRide());
@@ -146,6 +158,7 @@ class DriverHomeViewModel extends ChangeNotifier {
     unawaited(_realtime.subscribe('driver:${user.id}'));
     _startGpsTracking(background: onTrip);
     final shouldResumeOnline = await _location.driverOnlineIntent();
+    if (_disposed) return;
     if (shouldResumeOnline) {
       await toggleOnline(true);
     }
@@ -153,11 +166,11 @@ class DriverHomeViewModel extends ChangeNotifier {
   }
 
   Future<void> _refreshVerificationStatus() async {
-    if (_verificationRefreshBusy || onTrip) return;
+    if (_disposed || _verificationRefreshBusy || onTrip) return;
     _verificationRefreshBusy = true;
     try {
       final refreshed = await _auth.refreshSession();
-      if (refreshed == null) return;
+      if (_disposed || refreshed == null) return;
       final status = refreshed.user.verificationStatus;
       if (status == _lastVerificationStatus) return;
       _lastVerificationStatus = status;
@@ -168,8 +181,10 @@ class DriverHomeViewModel extends ChangeNotifier {
   }
 
   void _startGpsTracking({required bool background}) {
+    if (_disposed) return;
     _gps?.cancel();
     _gps = _location.positionStream(background: background).listen((position) {
+      if (_disposed) return;
       final previous = _fix;
       _speedKmh = LocationService.speedKmh(position, previous);
       _fix = position;
@@ -466,7 +481,7 @@ class DriverHomeViewModel extends ChangeNotifier {
     notifyListeners();
     try {
       if (stage == DriverStage.driving) {
-        await _setRideStatus('completed');
+        if (!await _setRideStatus('completed')) return;
         _preparePassengerRating(current);
         ride = null;
         stage = DriverStage.home;
@@ -545,6 +560,7 @@ class DriverHomeViewModel extends ChangeNotifier {
     ride = next;
     passengerPoint = null;
     passengerSpeedKmh = 0;
+    _lastAutoArrivalAttemptAt = null;
     actualTrackPoints = const [];
     routeDeviationMeters = 0;
     routeDeviated = false;
@@ -629,7 +645,9 @@ class DriverHomeViewModel extends ChangeNotifier {
     final rideId = current.rideId;
     final start = driverPoint ?? current.from;
     final end = toDropoff ? current.to : (passengerPoint ?? current.from);
-    final result = await _routing.route(
+    late final RouteResult result;
+    try {
+      result = await _routing.route(
       GeoPlace(
         name: 'You',
         latitude: start.latitude,
@@ -640,10 +658,12 @@ class DriverHomeViewModel extends ChangeNotifier {
         latitude: end.latitude,
         longitude: end.longitude,
       ),
-      steps: true,
       alternatives: false,
-      useCache: false,
-    );
+      );
+    } catch (error) {
+      debugPrint('Google Routes refresh failed: $error');
+      return;
+    }
     // A newer location/status update may have requested another route while
     // this response was in flight. Do not let the stale response replace it.
     if (requestGeneration != _routeRequestGeneration ||
@@ -862,6 +882,13 @@ class DriverHomeViewModel extends ChangeNotifier {
     if (stage == DriverStage.locked &&
         (current.status == 'en_route' || current.status == 'matched') &&
         distance <= _pickupArrivalRadiusM) {
+      final lastAttempt = _lastAutoArrivalAttemptAt;
+      if (lastAttempt != null &&
+          DateTime.now().difference(lastAttempt) <
+              _autoArrivalRetryCooldown) {
+        return;
+      }
+      _lastAutoArrivalAttemptAt = DateTime.now();
       await _setRideStatus('arrived');
       return;
     }
@@ -872,9 +899,9 @@ class DriverHomeViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> _setRideStatus(String status) async {
+  Future<bool> _setRideStatus(String status) async {
     final current = ride;
-    if (current == null || _statusBusy) return;
+    if (current == null || _statusBusy) return false;
     _statusBusy = true;
     try {
       await _trips.updateStatus(current.rideId, status);
@@ -887,9 +914,47 @@ class DriverHomeViewModel extends ChangeNotifier {
       if (status == 'in_progress') {
         await _refreshRoute(toDropoff: true);
       }
+      errorMessage = null;
       notifyListeners();
+      return true;
+    } on DioException catch (error) {
+      final code = errorCodeOf(error);
+      if (code == 'invalid_transition') {
+        await _syncRideStatusAfterConflict(current.rideId);
+      }
+      errorMessage = apiErrorMessage(
+        error,
+        fallback: 'could_not_update_trip',
+      );
+      notifyListeners();
+      return false;
+    } catch (error) {
+      if (kDebugMode) debugPrint('[driver-trip] status update failed: $error');
+      errorMessage = 'could_not_update_trip';
+      notifyListeners();
+      return false;
     } finally {
       _statusBusy = false;
+    }
+  }
+
+  Future<void> _syncRideStatusAfterConflict(String rideId) async {
+    try {
+      final latest = await _trips.activeRide();
+      final current = ride;
+      if (latest == null ||
+          latest.rideId != rideId ||
+          current?.rideId != rideId) {
+        return;
+      }
+      ride = _withStatus(current!, latest.status);
+      stage = latest.status == 'in_progress'
+          ? DriverStage.driving
+          : latest.status == 'arrived'
+          ? DriverStage.arrived
+          : DriverStage.locked;
+    } catch (error) {
+      if (kDebugMode) debugPrint('[driver-trip] status refresh failed: $error');
     }
   }
 
@@ -967,7 +1032,9 @@ class DriverHomeViewModel extends ChangeNotifier {
   Future<void> _refreshQuestProgress() async {
     try {
       stats = await _trips.stats();
+      if (_disposed) return;
       quests = await _trips.quests();
+      if (_disposed) return;
       notifyListeners();
     } catch (_) {
       // A later normal refresh retries; the completed trip remains completed.
@@ -975,7 +1042,15 @@ class DriverHomeViewModel extends ChangeNotifier {
   }
 
   @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
+  }
+
+  @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     _inboxPoll?.cancel();
     _pingTimer?.cancel();
     _verificationStatusTimer?.cancel();

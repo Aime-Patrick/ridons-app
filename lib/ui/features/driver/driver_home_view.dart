@@ -904,8 +904,9 @@ class _QuestCard extends StatelessWidget {
 
   String _rewardStatus(BuildContext context) {
     if (quest.rewardStatus == 'paid') return 'quest_reward_paid'.tr();
-    if (quest.rewardStatus == 'earned')
+    if (quest.rewardStatus == 'earned') {
       return 'quest_reward_pending_payout'.tr();
+    }
     if (quest.rewardStatus == 'budget_exhausted') {
       return 'quest_reward_unavailable'.tr();
     }

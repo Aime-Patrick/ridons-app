@@ -1,7 +1,6 @@
 import 'package:easy_localization/easy_localization.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../domain/models/ride_offer.dart';
@@ -10,7 +9,6 @@ import '../../core/theme/ridons_colors.dart';
 import '../../core/widgets/ridons_button.dart';
 import '../../core/widgets/ridons_cancellation_sheet.dart';
 import '../../core/widgets/ridons_notice.dart';
-import '../../core/widgets/ridons_animated_marker.dart';
 import '../../core/widgets/ridons_map_view.dart';
 import '../../core/widgets/map_marker_info_sheet.dart';
 import '../../core/widgets/ridons_route_endpoints.dart';
@@ -118,7 +116,7 @@ class _TripMap extends StatefulWidget {
 }
 
 class _TripMapState extends State<_TripMap> {
-  final MapController controller = MapController();
+  final RidonsMapController controller = RidonsMapController();
   final CompassService compassService = CompassService();
   var _followLocation = true;
 
@@ -131,7 +129,7 @@ class _TripMapState extends State<_TripMap> {
     if (point == null) return;
     setState(() => _followLocation = true);
     try {
-      controller.move(point, controller.camera.zoom);
+      controller.move(point, controller.zoom);
     } catch (_) {}
   }
 
@@ -154,162 +152,74 @@ class _TripMapState extends State<_TripMap> {
       center: you,
       initialZoom: 15.4,
       followLocation: _followLocation,
+      allowHeadingFollow: true,
+      allowTilt: true,
       followPoint: you,
       onRecenter: _recenterOnDriver,
       onMapInteraction: _pauseLocationFollow,
       deviceHeadingStream: compassService.headingStream,
       bottomControlsOffset: widget.bottomControlsOffset,
-      layers: [
-        PolylineLayer(
-          polylines: [
-            Polyline(
-              points: points,
-              color: showActualTrack
-                  ? (Theme.of(context).brightness == Brightness.dark
-                        ? const Color(0x88FFFFFF)
-                        : const Color(0x66515A6B))
-                  : RidonsColors.primary,
-              strokeWidth: 6,
-            ),
-            if (showActualTrack)
-              Polyline(
-                points: viewModel.actualTrackPoints,
-                color: RidonsColors.primary,
-                strokeWidth: 5,
-              ),
-          ],
+      polylines: {
+        gmaps.Polyline(
+          polylineId: const gmaps.PolylineId('driver-trip-route'),
+          points: points.map(toGoogleLatLng).toList(),
+          color: showActualTrack
+              ? (Theme.of(context).brightness == Brightness.dark
+                    ? const Color(0x88FFFFFF)
+                    : const Color(0x66515A6B))
+              : RidonsColors.primary,
+          width: 6,
         ),
-        RidonsAnimatedMarker(
-          point: you,
-          child: _driverMarkerChild(
-            viewModel: viewModel,
-            ride: ride,
-            point: you,
+        if (showActualTrack)
+          gmaps.Polyline(
+            polylineId: const gmaps.PolylineId('driver-actual-track'),
+            points: viewModel.actualTrackPoints.map(toGoogleLatLng).toList(),
+            color: RidonsColors.primary,
+            width: 5,
+          ),
+      },
+      markers: {
+        gmaps.Marker(
+          markerId: const gmaps.MarkerId('driver-location'),
+          position: toGoogleLatLng(you),
+          icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(
+            gmaps.BitmapDescriptor.hueAzure,
+          ),
+          consumeTapEvents: true,
+          onTap: () => showMapMarkerInfoSheet(
+            context,
+            title: 'driver',
+            subtitle: viewModel.user.displayName,
+            details: {
+              'status': 'active'.tr(),
+              'location':
+                  '${you.latitude.toStringAsFixed(5)}, ${you.longitude.toStringAsFixed(5)}',
+              'ride': ride.rideId,
+            },
           ),
         ),
-        if (viewModel.stage == DriverStage.driving)
-          RidonsAnimatedMarker(
-            point: dest,
-            width: 40,
-            height: 40,
-            // In flutter_map, Alignment.topCenter places the marker widget ABOVE the
-            // coordinate, so its bottom edge (the pin tip) is anchored directly to the point.
-            alignment: Alignment.topCenter,
-            child: _destinationMarkerChild(ride: ride),
-          )
-        else
-          RidonsAnimatedMarker(
-            point: dest,
-            child: _passengerMarkerChild(viewModel: viewModel, ride: ride),
+        gmaps.Marker(
+          markerId: const gmaps.MarkerId('trip-destination'),
+          position: toGoogleLatLng(dest),
+          icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(
+            gmaps.BitmapDescriptor.hueRed,
           ),
-      ],
-    );
-  }
-
-  Widget _destinationMarkerChild({required ActiveRide ride}) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => showMapMarkerInfoSheet(
-        context,
-        title: 'dropoff_location',
-        subtitle: ride.toName.isNotEmpty
-            ? ride.toName
-            : 'dropoff_location'.tr(),
-        details: {
-          'destination': ride.toName.isNotEmpty
-              ? ride.toName
-              : '${ride.to.latitude.toStringAsFixed(5)}, ${ride.to.longitude.toStringAsFixed(5)}',
-          'ride': ride.rideId,
-        },
-      ),
-      child: SizedBox(
-        width: 40,
-        height: 40,
-        child: Stack(
-          clipBehavior: Clip.none,
-          alignment: Alignment.bottomCenter,
-          children: [
-            const Positioned(
-              bottom: -3,
-              child: Icon(
-                Icons.location_on,
-                color: RidonsColors.primary,
-                size: 40,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _driverMarkerChild({
-    required DriverHomeViewModel viewModel,
-    required ActiveRide ride,
-    required LatLng point,
-  }) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => showMapMarkerInfoSheet(
-        context,
-        title: 'driver',
-        subtitle: viewModel.user.displayName,
-        details: {
-          'status': 'active'.tr(),
-          'location':
-              '${point.latitude.toStringAsFixed(5)}, ${point.longitude.toStringAsFixed(5)}',
-          'ride': ride.rideId,
-        },
-      ),
-      child: const Center(
-        child: SizedBox(
-          width: 20,
-          height: 20,
-          child: CircleAvatar(
-            backgroundColor: RidonsColors.primary,
-            child: Icon(Icons.two_wheeler, color: Colors.white, size: 12),
+          consumeTapEvents: true,
+          onTap: () => showMapMarkerInfoSheet(
+            context,
+            title: 'dropoff_location',
+            subtitle: ride.toName.isNotEmpty
+                ? ride.toName
+                : 'dropoff_location'.tr(),
+            details: {
+              'destination': ride.toName.isNotEmpty
+                  ? ride.toName
+                  : '${ride.to.latitude.toStringAsFixed(5)}, ${ride.to.longitude.toStringAsFixed(5)}',
+              'ride': ride.rideId,
+            },
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _passengerMarkerChild({
-    required DriverHomeViewModel viewModel,
-    required ActiveRide ride,
-  }) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => showMapMarkerInfoSheet(
-        context,
-        title: 'passenger',
-        subtitle: ride.passengerName,
-        details: {
-          if (ride.passengerPhone.isNotEmpty) 'phone': ride.passengerPhone,
-          'location': viewModel.passengerPoint == null
-              ? (ride.fromName.isNotEmpty
-                    ? ride.fromName
-                    : '${ride.from.latitude.toStringAsFixed(5)}, ${ride.from.longitude.toStringAsFixed(5)}')
-              : '${viewModel.passengerPoint!.latitude.toStringAsFixed(5)}, ${viewModel.passengerPoint!.longitude.toStringAsFixed(5)}',
-          'ride': ride.rideId,
-        },
-      ),
-      child: Center(
-        child: SizedBox(
-          width: 20,
-          height: 20,
-          child: CircleAvatar(
-            backgroundColor: RidonsColors.primaryLight,
-            foregroundColor: RidonsColors.primaryDark,
-            child: Text(
-              ride.passengerName.isEmpty
-                  ? 'P'
-                  : ride.passengerName[0].toUpperCase(),
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 10),
-            ),
-          ),
-        ),
-      ),
+      },
     );
   }
 }
@@ -385,8 +295,9 @@ class _TripSheetState extends State<_TripSheet> {
                 children: [
                   Expanded(
                     child: RidonsButton(
-                      label: 'trip_was_canceled',
+                      label: 'cancel_trip_action',
                       variant: RidonsButtonVariant.secondary,
+                      wrapLabel: true,
                       onPressed: () =>
                           _requestDriverCancellation(context, viewModel),
                     ),
@@ -396,6 +307,7 @@ class _TripSheetState extends State<_TripSheet> {
                     child: RidonsButton(
                       label: 'complete_trip',
                       isLoading: viewModel.busy,
+                      wrapLabel: true,
                       onPressed: viewModel.startTrip,
                     ),
                   ),
@@ -404,7 +316,7 @@ class _TripSheetState extends State<_TripSheet> {
               const SizedBox(height: 10),
               RidonsButton(
                 label: viewModel.sosBusy ? 'sending_sos' : 'send_sos',
-                variant: RidonsButtonVariant.danger,
+                variant: RidonsButtonVariant.secondary,
                 isLoading: viewModel.sosBusy,
                 onPressed: () => _confirmSos(context, viewModel),
               ),
@@ -437,7 +349,7 @@ class _TripSheetState extends State<_TripSheet> {
                           _requestDriverCancellation(context, viewModel),
                       icon: const Icon(Icons.close_rounded, size: 17),
                       label: Text(
-                        'trip_was_canceled'.tr(),
+                        'cancel_trip_action'.tr(),
                         maxLines: 2,
                         textAlign: TextAlign.center,
                         overflow: TextOverflow.ellipsis,

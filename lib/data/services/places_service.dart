@@ -134,20 +134,16 @@ class PlacesService {
     if (query.trim().isEmpty && (latitude == null || longitude == null)) {
       return const [];
     }
-    try {
-      final response = await api.dio.get<dynamic>(
-        '/places/search',
-        queryParameters: {
-          if (query.trim().isNotEmpty) 'q': query.trim(),
-          if (latitude != null) 'lat': latitude,
-          if (longitude != null) 'lng': longitude,
-          'countryCodes': countryCodes.join(','),
-        },
-      );
-      return _fromGateway(response.data);
-    } catch (_) {
-      return const [];
-    }
+    final response = await api.dio.get<dynamic>(
+      '/places/search',
+      queryParameters: {
+        'q': ?(query.trim().isNotEmpty ? query.trim() : null),
+        'lat': ?latitude,
+        'lng': ?longitude,
+        'countryCodes': countryCodes.join(','),
+      },
+    );
+    return _fromGateway(response.data);
   }
 
   List<GeoPlace> _fromGateway(dynamic data) {

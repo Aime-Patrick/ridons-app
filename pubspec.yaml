@@ -20,7 +20,9 @@ dependencies:
   dio: ^5.8.0+1
   socket_io_client: ^3.1.2
 
-  # Maps & location (OpenStreetMap via flutter_map, not Google)
+  # Maps & location
+  google_maps_flutter: ^2.20.0
+  # Used only to keep the existing custom Flutter overlays above Google Maps.
   flutter_map: ^8.2.1
   latlong2: ^0.9.1
   geolocator: ^14.0.0

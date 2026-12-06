@@ -1,9 +1,33 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("com.google.gms.google-services")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Flutter forwards --dart-define and --dart-define-from-file values to Gradle
+// as Base64 entries in the dart-defines project property. Read the Android
+// Maps key there as well as from CI/local shell environment variables.
+val flutterDartDefines = (project.findProperty("dart-defines") as? String)
+    .orEmpty()
+    .split(",")
+    .mapNotNull { encoded ->
+        runCatching {
+            val decoded = String(
+                Base64.getDecoder().decode(encoded),
+                Charsets.UTF_8,
+            )
+            val separator = decoded.indexOf('=')
+            if (separator <= 0) null else decoded.substring(0, separator) to decoded.substring(separator + 1)
+        }.getOrNull()
+    }
+    .toMap()
+
+val androidMapsApiKey = System.getenv("GOOGLE_MAPS_ANDROID_API_KEY")
+    ?.takeIf { it.isNotBlank() }
+    ?: flutterDartDefines["GOOGLE_MAPS_ANDROID_API_KEY"].orEmpty()
 
 val isCodemagicBuild = System.getenv("CI") == "true"
 
@@ -31,6 +55,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["GOOGLE_MAPS_API_KEY"] = androidMapsApiKey
     }
 
     signingConfigs {

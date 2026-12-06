@@ -20,16 +20,34 @@ class AppleAuthButton extends StatelessWidget {
       return const SizedBox.shrink();
     }
 
+    // The Apple button scales its label to 43% of its height (24px at 56px),
+    // while Ridons' shared buttons use the smaller Material label style.
+    // Preserve the user's system text scale but normalize Apple's base size.
+    const buttonHeight = 56.0;
+    final systemScale = MediaQuery.textScalerOf(context).scale(1);
+    final appleBaseFontSize = buttonHeight * 0.43;
+    final ridonsButtonFontSize = Theme.of(context).textTheme.labelLarge?.fontSize ?? 14;
+    final appleTextScale = systemScale * ridonsButtonFontSize / appleBaseFontSize;
+
     return Opacity(
       opacity: isLoading ? 0.65 : 1,
-      child: SignInWithAppleButton(
-        onPressed: isLoading ? null : onPressed,
-        text: text,
-        height: 56,
-        style: Theme.of(context).brightness == Brightness.dark
-            ? SignInWithAppleButtonStyle.black
-            : SignInWithAppleButtonStyle.white,
-        borderRadius: const BorderRadius.all(Radius.circular(100)),
+      child: SizedBox(
+        width: double.infinity,
+        height: buttonHeight,
+        child: MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(appleTextScale),
+          ),
+          child: SignInWithAppleButton(
+            onPressed: isLoading ? null : onPressed,
+            text: text,
+            height: buttonHeight,
+            style: Theme.of(context).brightness == Brightness.dark
+                ? SignInWithAppleButtonStyle.black
+                : SignInWithAppleButtonStyle.white,
+            borderRadius: const BorderRadius.all(Radius.circular(100)),
+          ),
+        ),
       ),
     );
   }
